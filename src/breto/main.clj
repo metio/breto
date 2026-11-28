@@ -2,8 +2,7 @@
 ;; SPDX-License-Identifier: 0BSD
 
 (ns breto.main
-  (:require [babashka.cli :as cli]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [breto.batch :as batch]
             [breto.cli :as entry]
             [breto.commands :as commands]
@@ -20,9 +19,11 @@
             [breto.report :as report]
             [breto.store :as store]
             [breto.token :as token]
+            [briko.cli :as cli]
             [clojure.stacktrace :as stacktrace]))
 
 (def ^:private usage
+  "The help text breto prints for help, no command or an unknown one."
   "Usage: breto <command> [args] [--config FILE] [--platform PLATFORM] [--debug]
 
 Commands:
@@ -89,6 +90,7 @@ darwin-aarch64 instead of this machine's platform, as check and lock need for an
 Every failure is explained with what to do; --debug adds each request and stack traces.")
 
 (def ^:private dispatch
+  "The function that runs each command, by name."
   {"list" commands/list-installed
    "install" commands/install
    "use" commands/use-version
@@ -171,7 +173,9 @@ Every failure is explained with what to do; --debug adds each request and stack 
   the packages they need."
   #{"install" "test" "env" "run" "exec"})
 
-(defn- needs-registries? [command]
+(defn- needs-registries?
+  "Whether `command` installs published registries before it runs."
+  [command]
   (or (installs-registries command) (fetches-registries command)))
 
 (defn- with-registry
@@ -217,7 +221,7 @@ Every failure is explained with what to do; --debug adds each request and stack 
   "`ctx` loaded again after the command installed the published registries
   first: under update and sync all of them when no packages are named, else
   those not installed yet. env and run report on stderr, since their stdout
-  may be shell code, and skip it with --install false. Their results are
+  may be shell code, and skip it with --no-install. Their results are
   under :registry-results."
   [{:keys [config published opts] :as ctx} command args]
   (let [missing (remove #(store/current-version config %) published)
@@ -230,6 +234,7 @@ Every failure is explained with what to do; --debug adds each request and stack 
       ctx)))
 
 (def ^:private changes-store
+  "The commands that change the store, and so run under its lock."
   #{"install" "test" "use" "update" "gc" "uninstall" "sync" "lock"})
 
 (defn- record-lock!
@@ -266,48 +271,37 @@ Every failure is explained with what to do; --debug adds each request and stack 
          ctx))))
 
 (def parse-spec
-  {:coerce {:keep :long :delay :long :debug :boolean :verify :boolean :force :boolean :dry-run :boolean :all :boolean :previous :boolean :locked :boolean :brief :boolean :wait :boolean :install :boolean :check :boolean :enter :boolean :clear :boolean :yes :boolean}
-   :alias {:d :debug}
-   ;; a misspelled option is refused, so --dry-rnu cannot install for real
-   :restrict #{:keep :delay :debug :verify :force :dry-run :all :previous :locked :brief :wait :install
-               :check :enter :clear :yes :dir :config :platform :platforms :query :shell :only}})
-
-(defn- parse-options
-  "The options among `tokens`, refusing one breto does not know."
-  [tokens]
-  (try (:opts (cli/parse-args tokens parse-spec))
-       (catch clojure.lang.ExceptionInfo e
-         (if (= :restrict (:cause (ex-data e)))
-           (throw (ex-info (str "unknown option " (or (:flag (ex-data e)) (ex-message e)))
-                           {:breto/problem :usage :option (:option (ex-data e))}))
-           (throw e)))))
-
-(def ^:private valued
-  "The options that take a value, so that the value is not read as the
-  command."
-  #{"--dir" "--config" "--platform" "--platforms" "--delay" "--keep" "--query" "--shell" "--only"})
+  "The briko.cli spec of breto's command line: its commands, where run and
+  exec hand everything from the program they run on unread, and its
+  options, each read wherever it stands. A misspelled option is refused,
+  so --dry-rnu cannot install for real."
+  {:commands (mapv (fn [command] (cond-> {:name command} (#{"run" "exec"} command) (assoc :pass-through? true)))
+                   (sort (into #{"hook" "help"} (keys dispatch))))
+   :options (into [{:name :debug :aliases [:d] :coerce :boolean}
+                   {:name :keep :coerce :long}
+                   {:name :delay :coerce :long}]
+                  (concat (for [switch [:verify :force :dry-run :all :previous :locked :brief :wait :install
+                                        :check :enter :clear :yes]]
+                            {:name switch :coerce :boolean})
+                          (for [valued [:dir :config :platform :platforms :query :shell :only]]
+                            {:name valued})))})
 
 (defn parse
-  "The command line as {:args :opts}, options read wherever they stand. breto
-  run and exec stop reading options at the name of the command they run, so that
-  command gets the rest as given."
+  "The command line as {:args :opts}, the command first among :args and
+  options read wherever they stand. breto run and exec stop reading options
+  at the name of the command they run, so that command gets the rest as
+  given. A command breto does not know comes back alone, so the caller can
+  answer with the usage; any other refusal is a :usage problem."
   [args]
-  (let [options (fn [tokens]
-                  (loop [own [] [a & more :as remaining] tokens]
-                    (cond (nil? a) [own []]
-                          (valued a) (recur (conj own a (first more)) (rest more))
-                          (str/starts-with? a "-") (recur (conj own a) more)
-                          :else [own remaining])))
-        [before [command & after]] (options args)]
-    (if (#{"run" "exec"} command)
-      (let [[own rest-args] (options after)]
-        {:args (into [command] rest-args) :opts (parse-options (into before own))})
-      (let [[own positional] (loop [own [] positional [] [a & more :as tokens] args]
-                               (cond (empty? tokens) [own positional]
-                                     (valued a) (recur (conj own a (first more)) positional (rest more))
-                                     (str/starts-with? a "-") (recur (conj own a) positional more)
-                                     :else (recur own (conj positional a) more)))]
-        {:args positional :opts (parse-options own)}))))
+  (try
+    (let [{:keys [command args opts]} (cli/parse args parse-spec)]
+      {:args (cond->> args command (into [command])) :opts opts})
+    (catch clojure.lang.ExceptionInfo e
+      (let [{:keys [type option command]} (ex-data e)]
+        (cond
+          (= ::cli/unknown-command type) {:args [command] :opts {}}
+          (contains? cli/refusal-types type) (throw (ex-info (ex-message e) {:breto/problem :usage :option option} e))
+          :else (throw e))))))
 
 (def ^:private reported
   "Commands whose last run breto report shows."
@@ -386,7 +380,10 @@ Every failure is explained with what to do; --debug adds each request and stack 
         (and (integer? code) (pos? code)) 1
         :else 0))
 
-(defn -main [& args]
+(defn -main
+  "Runs breto with the command line `args`, explains a failure on stderr and
+  exits with the code `exit-code` gives."
+  [& args]
   (let [code (try (run args)
                   (catch Exception e
                     (let [{:keys [message summary facts advice]} (diagnose/diagnose e {})]

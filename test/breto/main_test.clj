@@ -27,6 +27,23 @@
   (is (= ["run" "lint" "--fix"] (:args (main/parse ["run" "lint" "--fix"])))
       "breto run leaves the options of the command it runs alone"))
 
+(deftest options-follow-one-spec
+  (is (= {:args ["env" "false"] :opts {:install true}} (main/parse ["env" "--install" "false"]))
+      "a switch takes no value; --no-install turns it off")
+  (is (= {:install false} (:opts (main/parse ["env" "--no-install"]))))
+  (is (= ["gc" "--keep"] (:args (main/parse ["gc" "--" "--keep"]))) "-- ends the options")
+  (is (= {:args ["run" "lint" "--fix"] :opts {:dir "a"}} (main/parse ["run" "--dir" "a" "lint" "--fix"]))
+      "run reads its own options up to the command it runs")
+  (is (= {:args ["frobnicate"] :opts {}} (main/parse ["frobnicate" "--anything"]))
+      "an unknown command comes back alone, for the usage text")
+  (doseq [argv [["update" "--keep" "1" "--keep" "2"] ["gc" "--keep" "-1"] ["update" "--debug=yes"]]]
+    (is (= :usage (try (main/parse argv) nil (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e)))))
+        (pr-str argv))))
+
+(deftest an-unknown-command-prints-the-usage
+  (is (= 2 (main/run ["frobnicate"])))
+  (is (= 0 (main/run ["help"]))))
+
 (deftest an-unknown-platform-is-refused
   (let [config (str (fs/create-temp-file {:suffix ".edn"}))
         problem #(try (main/context %) nil (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e))))]
