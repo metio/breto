@@ -5,8 +5,9 @@
   (:require [babashka.fs :as fs]
             [breto.package :as package]
             [breto.proc :as proc]
-            [breto.tar :as tar]
+            [briko.fs :as bfs]
             [briko.process :as bprocess]
+            [briko.tar :as btar]
             [clojure.java.io :as io]
             [clojure.string :as str]))
 
@@ -50,7 +51,9 @@
          (filter #(let [target (zip-path % 0)] (or (= :escapes target) (nil? target))))
          vec)))
 
-(defn- read-le [^java.io.RandomAccessFile raf pos n]
+(defn- read-le
+  "The unsigned little-endian number in the `n` bytes of `raf` at `pos`."
+  [^java.io.RandomAccessFile raf pos n]
   (.seek raf pos)
   (reduce (fn [value i] (bit-or value (bit-shift-left (long (.read raf)) (* 8 i)))) 0 (range n)))
 
@@ -123,7 +126,7 @@
                 (with-open [in (.getInputStream zip entry)]
                   (io/copy in (fs/file target)))
                 (when mode
-                  (fs/set-posix-file-permissions target (tar/permissions mode false))))))))))
+                  (fs/set-posix-file-permissions target (btar/permissions mode false))))))))))
 
 (defn- decompress!
   "Decompresses the single compressed `file` to `target`: gzip in process,
@@ -151,6 +154,51 @@
           out-error (throw (problem out-error out-error))
           (not (zero? exit)) (throw (problem (str/trim err) err)))))))
 
+(def tar-limits
+  "The caps a package's tar archive unpacks within. They stop an archive
+  that declares more than any toolchain needs, a decompression bomb
+  among them, before it fills the disk; integrity is the checksum's job.
+  The largest tree breto installed on the dev host on 2026-11-28 was
+  JetBrains IDEA 2026.3 (a tar.gz): 5360 members, 4867760283 bytes, the
+  largest member 260979784 bytes. Go 1.27.4 had the most members, 17374.
+  Each limit leaves a wide margin above those: headers count pax and long
+  name records too, so a Go archive can take twice its member count."
+  {:max-entries 200000
+   :max-bytes (* 16 1024 1024 1024)
+   :max-entry-bytes (* 4 1024 1024 1024)})
+
+(defn- unpack-problem
+  "The breto problem for the refusal `e` of briko.tar or briko.fs while
+  unpacking `file`. An entry that would leave the directory, by its name
+  or through a symbolic link, is listed under :escaping."
+  [file e]
+  (let [{:keys [type entry name]} (ex-data e)
+        message (ex-message e)]
+    (ex-info (str (fs/file-name file) ": " message)
+             (cond-> {:breto/problem :unpack-failed :file (str (fs/file-name file)) :stderr message}
+               (#{::btar/escapes ::bfs/through-symlink} type) (assoc :escaping [(or entry name)]))
+             e)))
+
+(defn- unpack-tar!
+  "Unpacks the tar archive `file` into the directory `dest`, dropping
+  `strip` leading components of every entry. briko.tar reads plain and
+  gzip archives within `tar-limits`; other compressions (xz, bzip2, zstd)
+  go to the tar program, which needs their compressor installed."
+  [file dest strip]
+  (if (btar/readable? file)
+    (try
+      (btar/unpack! file dest (assoc tar-limits :strip strip))
+      (catch clojure.lang.ExceptionInfo e
+        (throw (if (or (btar/refusal? e) (contains? bfs/refusal-types (:type (ex-data e))))
+                 (unpack-problem file e)
+                 e))))
+    (let [{:keys [exit err]} (proc/run-command ["tar" "--extract" "--file" (str file)
+                                                "--directory" (str dest)
+                                                (str "--strip-components=" strip)])]
+      (when-not (zero? exit)
+        (throw (ex-info (str "tar could not unpack " (fs/file-name file) ": " (str/trim err))
+                        {:breto/problem :unpack-failed :file (str (fs/file-name file)) :stderr err}))))))
+
 (defn unpack!
   "Unpacks `file` into the empty directory `dest`. A raw download is copied in
   under `file-name`, a single compressed file is decompressed under its name
@@ -164,14 +212,7 @@
     (let [scratch (fs/create-temp-dir {:dir (fs/parent dest) :prefix ".unpack-"})]
       (try
         (case archive-type
-          :tar (do (if (tar/readable? file)
-                     (tar/unpack! file scratch strip)
-                     (let [{:keys [exit err]} (proc/run-command ["tar" "--extract" "--file" (str file)
-                                                                 "--directory" (str scratch)
-                                                                 (str "--strip-components=" strip)])]
-                       (when-not (zero? exit)
-                         (throw (ex-info (str "tar could not unpack " (fs/file-name file) ": " (str/trim err))
-                                         {:breto/problem :unpack-failed :file (str (fs/file-name file)) :stderr err})))))
+          :tar (do (unpack-tar! file scratch strip)
                    (move-into! scratch dest))
           :zip (let [escaping (try (escaping-entries file)
                                    (catch java.io.IOException e
