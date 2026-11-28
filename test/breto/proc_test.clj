@@ -6,7 +6,7 @@
             [breto.proc :as proc]
             [breto.signature :as signature]
             [breto.support :as s]
-            [briko.process]
+            [briko.process.fake :as fake]
             [clojure.string :as str]
             [clojure.test :refer [deftest is use-fixtures]]))
 
@@ -77,11 +77,32 @@
   (is (= "eof\n" (:out (proc/run-in {:command ["sh" "-c" "cat >/dev/null; echo eof"] :env {} :dir (s/path)})))))
 
 (deftest builds-run-without-a-deadline-and-keep-the-end-of-stderr
-  (let [seen (atom nil)]
-    (with-redefs [briko.process/run (fn [_ opts] (reset! seen opts) {:exit 0 :out "" :err "" :launched? true})]
-      (proc/run-in {:command ["true"] :env {} :dir (s/path)}))
-    (is (= :none (:timeout-ms @seen)))
-    (is (= :tail (:err-keep @seen)))))
+  (let [runner (fake/runner [[["true"] {:exit 0}]])]
+    (proc/run-in {:command ["true"] :env {} :dir (s/path) :runner runner})
+    (let [[{:keys [opts]}] (fake/calls runner)]
+      (is (= :none (:timeout-ms opts)))
+      (is (= :tail (:err-keep opts)))
+      (is (= proc/max-build-err-bytes (:max-err-bytes opts))))))
+
+(deftest commands-run-through-the-runner-they-are-given
+  (let [runner (fake/runner [[["cosign" "version"] {:exit 0 :out "v3\n"}]
+                             [["slow"] (fake/timed-out)]
+                             [["gone"] (fake/not-launched "no such file")]
+                             [["chatty"] {:exit 0 :out-truncated? true}]])]
+    (is (= {:exit 0 :out "v3\n" :err ""} (proc/run-command ["cosign" "version"] runner)))
+    (is (= :timed-out (:breto/problem (ex-data (try (proc/run-command ["slow"] runner) nil
+                                                    (catch clojure.lang.ExceptionInfo e e))))))
+    (is (= {:exit nil :out "" :err "" :timed-out true}
+           (proc/run-bounded {:command ["slow"] :env {} :timeout 1 :runner runner})))
+    (is (thrown? java.io.IOException (proc/run-bounded {:command ["gone"] :env {} :timeout 1 :runner runner})))
+    (is (= :output-too-large (:breto/problem (ex-data (try (proc/run-in {:command ["chatty"] :env {} :runner runner}) nil
+                                                           (catch clojure.lang.ExceptionInfo e e))))))
+    (is (= [[:run ["cosign" "version"] (* 1000 proc/command-timeout)]
+            [:run ["slow"] (* 1000 proc/command-timeout)]
+            [:run ["slow"] 1000]
+            [:run ["gone"] 1000]
+            [:run ["chatty"] :none]]
+           (map (fn [{:keys [op argv opts]}] [op argv (:timeout-ms opts)]) (fake/calls runner))))))
 
 (deftest build-output-past-the-bound-is-refused
   (let [e (try (proc/run-in {:command ["sh" "-c" (str "head -c " (inc proc/max-out-bytes) " /dev/zero")]
