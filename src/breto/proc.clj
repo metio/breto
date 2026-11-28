@@ -10,8 +10,11 @@
   depends on the package and the machine, and keep the end of their stderr,
   where a build prints its error. briko.process answers a program that cannot
   start with exit 127 and :launched? false; here that throws, as callers
-  expect of a program that cannot run. Interactive programs run through
-  `pick` with babashka.process, since they need the terminal."
+  expect of a program that cannot run. Each function takes the
+  `briko.process/Runner` that launches the program as :runner, nil for the
+  local one, so tests hand in briko.process.fake. Interactive programs run
+  through `pick` with babashka.process, since they need the terminal, which
+  briko.process cannot hand a program yet."
   (:require [babashka.process :as process]
             [briko.process :as bprocess]
             [clojure.string :as str]))
@@ -33,12 +36,15 @@
   leading to it fit; the progress a build printed before them is dropped."
   (* 1024 1024))
 
-(defn- env-of [env]
+(defn- env-of
+  "`env` with its names and values as strings."
+  [env]
   (into {} (map (fn [[k v]] [(str k) (str v)])) env))
 
 (defn- run!
-  "Runs `command` with briko.process and `opts`, throwing an IOException when
-  it cannot start and an ex-info when it prints more than `max-out-bytes`."
+  "Runs `command` with briko.process and `opts`, :runner among them,
+  throwing an IOException when it cannot start and an ex-info when it
+  prints more than `max-out-bytes`."
   [command opts]
   (let [command (mapv str command)
         {:keys [launched? out-truncated?] :as result}
@@ -58,20 +64,23 @@
 (defn run-command
   "Runs `command`, a sequence of program and arguments, returning its exit code
   and output. A program that cannot start, or runs longer than
-  `command-timeout` seconds, throws."
-  [command]
-  (let [{:keys [timed-out?] :as result} (run! command {:timeout-ms (* 1000 command-timeout)})]
-    (when timed-out?
-      (throw (ex-info (str (first command) " ran longer than " command-timeout " seconds and was stopped")
-                      {:breto/problem :timed-out :program (str (first command)) :timeout command-timeout})))
-    (select-keys result [:exit :out :err])))
+  `command-timeout` seconds, throws. `runner` launches it, nil for the
+  local one."
+  ([command] (run-command command nil))
+  ([command runner]
+   (let [{:keys [timed-out?] :as result} (run! command {:timeout-ms (* 1000 command-timeout) :runner runner})]
+     (when timed-out?
+       (throw (ex-info (str (first command) " ran longer than " command-timeout " seconds and was stopped")
+                       {:breto/problem :timed-out :program (str (first command)) :timeout command-timeout})))
+     (select-keys result [:exit :out :err]))))
 
 (defn run-bounded
   "Runs `command` with `env` added to the environment, in `dir` when given,
   and waits at most `timeout` seconds; a command still running then is
-  stopped with every process it started. A program that cannot start throws."
-  [{:keys [command env timeout dir]}]
-  (let [result (run! command (cond-> {:timeout-ms (* 1000 timeout) :extra-env (env-of env)}
+  stopped with every process it started. A program that cannot start throws.
+  `runner` launches it, nil for the local one."
+  [{:keys [command env timeout dir runner]}]
+  (let [result (run! command (cond-> {:timeout-ms (* 1000 timeout) :extra-env (env-of env) :runner runner}
                                dir (assoc :dir (str dir))))]
     (if (:timed-out? result)
       {:exit nil :out "" :err "" :timed-out true}
@@ -96,10 +105,12 @@
   variables `unset` removed from it, returning its exit code and output. It
   runs until it finishes, with stdin closed; of its stderr the last
   `max-build-err-bytes` are kept. A program that cannot start throws, and so
-  does one printing more than `max-out-bytes` on stdout."
-  [{:keys [command env unset dir]}]
+  does one printing more than `max-out-bytes` on stdout. `runner` launches
+  it, nil for the local one."
+  [{:keys [command env unset dir runner]}]
   (let [unset (set (map str unset))]
     (select-keys (run! command (cond-> {:timeout-ms :none
+                                        :runner runner
                                         :extra-env (env-of (remove (comp unset str key) env))
                                         :unset-env (vec unset)
                                         :max-err-bytes max-build-err-bytes
