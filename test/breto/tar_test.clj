@@ -7,7 +7,7 @@
             [breto.archive :as archive]
             [breto.checksum :as checksum]
             [breto.support :as s :refer [path]]
-            [breto.tar :as tar]
+            [briko.tar :as btar]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))
 
@@ -32,7 +32,9 @@
     (fs/create-link (fs/path src "release" "README.hard") (fs/path src "release" "README"))
     src))
 
-(defn- gnu-tar! [out & args]
+(defn- gnu-tar!
+  "Creates the archive `out` with GNU tar and `args`."
+  [out & args]
   (apply process/shell {:out :string :err :string} "tar" "--create" "--file" (str out) args)
   out)
 
@@ -48,16 +50,25 @@
                  (fs/directory? f) [:dir]
                  :else [:file (checksum/digest "SHA-256" f) (fs/executable? f)])])))
 
-(defn- gnu-unpack [file strip]
+(defn- gnu-unpack
+  "The directory GNU tar unpacked `file` into with `strip`."
+  [file strip]
   (let [out (path (str "gnu-" (fs/file-name file) "-" strip))]
     (fs/create-dirs out)
     (process/shell {:out :string :err :string} "tar" "--extract" "--file" (str file)
                    "--directory" (str out) (str "--strip-components=" strip))
     out))
 
-(defn- ours [file strip]
+(defn- unpack!
+  "Unpacks the tar archive `file` into `out` as breto unpacks a package."
+  [file out strip]
+  (archive/unpack! file :tar (str (fs/file-name file)) out strip))
+
+(defn- ours
+  "The directory breto unpacked `file` into with `strip`."
+  [file strip]
   (let [out (path (str "ours-" (fs/file-name file) "-" strip))]
-    (tar/unpack! file out strip)
+    (unpack! file out strip)
     out))
 
 (deftest unpacks-like-gnu-tar
@@ -70,7 +81,7 @@
                   file (apply gnu-tar! (path name) (concat flags ["--directory" (str src)] members))]
             strip [0 1 2]]
       (testing (str name " with strip " strip)
-        (is (tar/readable? file))
+        (is (btar/readable? file))
         (is (= (snapshot (gnu-unpack file strip)) (snapshot (ours file strip))))))
     (testing "ustar, whose names are limited to 255 bytes"
       (fs/delete-tree (fs/path src "release" "a-rather-long-directory"))
@@ -102,43 +113,56 @@
     (is (not (fs/executable? (fs/path out "README"))))
     (is (= "#!/bin/sh\necho tool\n" (slurp (str (fs/path out "tool")))))))
 
-(deftest strip-counts-a-leading-dot-like-gnu-tar
-  (is (= "release/bin/tool" (tar/relative-path "./release/bin/tool" 1)))
-  (is (= "bin/tool" (tar/relative-path "./release/bin/tool" 2)))
-  (is (= "bin/tool" (tar/relative-path "release/bin/tool" 1)))
-  (is (nil? (tar/relative-path "release/" 1)))
-  (is (= :escapes (tar/relative-path "../evil" 0)))
-  (is (= :escapes (tar/relative-path "release/../../evil" 1)))
-  (is (= :escapes (tar/relative-path "/etc/passwd" 0))))
+(defn- thrown
+  "The ex-info `f` throws, or nil when it throws none."
+  [f]
+  (try (f) nil (catch clojure.lang.ExceptionInfo e e)))
 
-(defn- problem [f]
-  (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))
+(defn- problem
+  "The data of the problem `f` throws, or nil when it throws none."
+  [f]
+  (ex-data (thrown f)))
 
 (deftest refuses-entries-outside-of-the-target
   (spit (str (path "evil")) "evil\n")
   (let [file (gnu-tar! (path "escape.tar.gz") "--gzip" "--directory" (str (path)) "--transform=s,^,../,"
                        "evil")
-        data (problem #(tar/unpack! file (path "deep" "out") 0))]
+        data (problem #(unpack! file (path "deep" "out") 0))]
     (is (= :unpack-failed (:breto/problem data)))
     (is (= ["../evil"] (:escaping data)))
     (is (not (fs/exists? (path "deep" "evil"))))))
 
 (deftest refuses-to-write-through-a-symlink
-  (let [outside (path "outside")
-        a (path "a")
-        b (path "b")
-        file (path "through.tar")]
-    (fs/create-dirs outside)
-    (fs/create-dirs a)
-    (fs/create-sym-link (fs/path a "link") (str outside))
-    (gnu-tar! file "--directory" (str a) "link")
-    (fs/create-dirs (fs/path b "link"))
-    (spit (str (fs/path b "link" "planted")) "x\n")
-    (process/shell {:out :string :err :string} "tar" "--append" "--file" (str file) "--directory" (str b) "link/planted")
-    (let [data (problem #(tar/unpack! file (path "out") 0))]
-      (is (= :unpack-failed (:breto/problem data)))
-      (is (str/includes? (:stderr data) "passes through a symlink")))
-    (is (empty? (fs/list-dir outside)))))
+  (testing "a link the archive points outside, then a member below it"
+    (let [outside (path "outside")
+          a (path "a")
+          b (path "b")
+          file (path "through.tar")]
+      (fs/create-dirs outside)
+      (fs/create-dirs a)
+      (fs/create-sym-link (fs/path a "link") (str outside))
+      (gnu-tar! file "--directory" (str a) "link")
+      (fs/create-dirs (fs/path b "link"))
+      (spit (str (fs/path b "link" "planted")) "x\n")
+      (process/shell {:out :string :err :string} "tar" "--append" "--file" (str file) "--directory" (str b) "link/planted")
+      (let [data (problem #(unpack! file (path "out") 0))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (= ["link"] (:escaping data))))
+      (is (empty? (fs/list-dir outside)))))
+  (testing "a link inside the tree, then a member below it"
+    (let [a (path "c")
+          b (path "d")
+          file (path "inside.tar")]
+      (fs/create-dirs (fs/path a "real"))
+      (fs/create-sym-link (fs/path a "link") "real")
+      (gnu-tar! file "--directory" (str a) "real" "link")
+      (fs/create-dirs (fs/path b "link"))
+      (spit (str (fs/path b "link" "planted")) "x\n")
+      (process/shell {:out :string :err :string} "tar" "--append" "--file" (str file) "--directory" (str b) "link/planted")
+      (let [data (problem #(unpack! file (path "out-inside") 0))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (= ["link/planted"] (:escaping data)))
+        (is (str/includes? (:stderr data) "passes through the symbolic link"))))))
 
 (deftest damaged-and-truncated-archives-are-reported
   (let [src (tree!)
@@ -148,30 +172,21 @@
       (let [damaged (path "damaged.tar")]
         (aset-byte bytes 10 (byte 65))
         (fs/write-bytes damaged bytes)
-        (is (not (tar/readable? damaged)))
-        (is (str/includes? (:stderr (problem #(tar/unpack! damaged (path "d") 0))) "checksum"))))
+        (is (not (btar/readable? damaged)))
+        (is (= :unpack-failed (:breto/problem (problem #(unpack! damaged (path "d") 0)))))))
     (testing "a cut-off archive"
       (let [cut (path "cut.tar")]
         (fs/write-bytes cut (java.util.Arrays/copyOf (fs/read-all-bytes file) 700))
-        (is (str/includes? (:stderr (problem #(tar/unpack! cut (path "c") 0))) "ends in the middle"))))))
+        (is (str/includes? (:stderr (problem #(unpack! cut (path "c") 0))) "ends"))))))
 
 (deftest other-formats-go-to-the-tar-program
   (let [src (tree!)]
-    (is (not (tar/readable? (s/file! "random.tar.gz" "not an archive at all"))))
+    (is (not (btar/readable? (s/file! "random.tar.gz" "not an archive at all"))))
     (when (fs/which "xz")
       (let [file (gnu-tar! (path "t.tar.xz") "--xz" "--directory" (str src) "release")]
-        (is (not (tar/readable? file)))
-        (archive/unpack! file :tar "t.tar.xz" (path "xz-out") 1)
+        (is (not (btar/readable? file)))
+        (unpack! file (path "xz-out") 1)
         (is (fs/executable? (fs/path (path "xz-out") "bin" "tool")))))))
-
-(deftest pax-records-are-parsed
-  (is (= {"path" "a/b" "size" "12"} (tar/pax-records "12 path=a/b\n11 size=12\n")))
-  (is (= {"path" "with space=and equals"} (tar/pax-records "30 path=with space=and equals\n"))))
-
-(deftest permissions-render-as-posix-strings
-  (is (= "rwxr-xr-x" (tar/permissions 0755 false)))
-  (is (= "rw-------" (tar/permissions 0 false)))
-  (is (= "rwx------" (tar/permissions 0 true))))
 
 (deftest refuses-hard-links-that-read-through-a-symlink
   (let [outside (path "outside")
@@ -188,22 +203,79 @@
     (fs/create-link (fs/path b "leak") (fs/path b "x"))
     (process/shell {:out :string :err :string} "tar" "--append" "--file" (str file) "--directory" (str b)
                    "--transform=s,^x$,d/secret,R" "x" "leak")
-    (let [data (problem #(tar/unpack! file (path "out") 0))]
+    (let [data (problem #(unpack! file (path "out") 0))]
       (is (= :unpack-failed (:breto/problem data)))
       (is (not (fs/exists? (path "out" "leak")))))))
-
-(deftest pax-record-lengths-count-bytes
-  (let [record (fn [k v] (let [body (str " " k "=" v "\n")
-                               n (alength (.getBytes body "UTF-8"))
-                               n (+ n (count (str (+ n (count (str n))))))]
-                           (str n body)))
-        text (str (record "path" "docs/übersicht/a.txt") (record "linkpath" "ö"))]
-    (is (= {"path" "docs/übersicht/a.txt" "linkpath" "ö"} (tar/pax-records text)))
-    (is (= {"path" "docs/übersicht/a.txt" "linkpath" "ö"} (tar/pax-records (.getBytes text "UTF-8"))))))
 
 (deftest long-non-ascii-pax-paths-unpack-where-they-belong
   (let [name (str "release/" (str/join "/" (repeat 8 "übersicht-über-alles")) "/datei.txt")]
     (fs/create-dirs (fs/parent (path "src" name)))
     (spit (path "src" name) "inhalt\n")
-    (tar/unpack! (gnu-tar! (path "pax.tar") "--format=pax" "--directory" (path "src") "release") (path "out") 0)
+    (unpack! (gnu-tar! (path "pax.tar") "--format=pax" "--directory" (path "src") "release") (path "out") 0)
     (is (= "inhalt\n" (slurp (path "out" name))))))
+
+(defn- header
+  "A ustar header block for a member `name` of `type` declaring `size`
+  bytes, with its checksum."
+  ^bytes [name type size]
+  (let [buf (byte-array 512)
+        put! (fn [at ^String text] (let [b (.getBytes text "US-ASCII")] (System/arraycopy b 0 buf at (alength b))))]
+    (put! 0 name)
+    (put! 100 "0000644")
+    (put! 124 (format "%011o" size))
+    (put! 136 "00000000000")
+    (put! 156 (str type))
+    (put! 257 "ustar")
+    (put! 263 "00")
+    (java.util.Arrays/fill buf 148 156 (byte 32))
+    (put! 148 (format "%06o\u0000" (reduce + (map #(bit-and % 0xff) buf))))
+    buf))
+
+(defn- raw-tar!
+  "The plain tar archive `name` holding `blocks` and the end marker."
+  [name & blocks]
+  (let [file (path name)]
+    (fs/write-bytes file (byte-array (concat (mapcat seq blocks) (repeat 1024 0))))
+    file))
+
+(deftest members-larger-than-briko-defaults-unpack
+  (let [src (path "big-src")
+        big (fs/path src "release" "big")]
+    (fs/create-dirs (fs/parent big))
+    (fs/write-bytes big (byte-array (* 20 1024 1024)))
+    (let [out (ours (gnu-tar! (path "big.tar.gz") "--gzip" "--directory" (str src) "release") 1)]
+      (is (= (* 20 1024 1024) (fs/size (fs/path out "big")))))))
+
+(deftest a-member-declaring-more-than-the-caps-is-refused-before-it-is-read
+  (let [file (raw-tar! "huge.tar" (header "huge" \0 (inc (:max-entry-bytes archive/tar-limits))))
+        e (thrown #(unpack! file (path "out") 0))]
+    (is (= :unpack-failed (:breto/problem (ex-data e))))
+    (is (= {:type ::btar/too-large :limit :max-entry-bytes} (select-keys (ex-data (ex-cause e)) [:type :limit])))
+    (is (not (fs/exists? (path "out" "huge"))))))
+
+(deftest unknown-member-types-are-refused
+  (let [file (raw-tar! "volume.tar" (header "label" \V 0))
+        data (problem #(unpack! file (path "out") 0))]
+    (is (= :unpack-failed (:breto/problem data)))
+    (is (nil? (:escaping data)))))
+
+(deftest symbolic-links-may-not-point-outside-the-unpacked-tree
+  (let [src (path "links-src")]
+    (fs/create-dirs (fs/path src "release" "bin"))
+    (spit (str (fs/path src "release" "README")) "read me\n")
+    (fs/create-sym-link (fs/path src "release" "bin" "up") "../README")
+    (let [file (gnu-tar! (path "up.tar.gz") "--gzip" "--directory" (str src) "release")]
+      (testing "inside the stripped root"
+        (is (= "read me\n" (slurp (str (fs/path (ours file 1) "bin" "up"))))))
+      (testing "above the stripped root"
+        (let [data (problem #(unpack! file (path "strip-2") 2))]
+          (is (= ["release/bin/up"] (:escaping data)))
+          (is (not (fs/exists? (path "strip-2" "up") {:nofollow-links true})))))))
+  (testing "an absolute target"
+    (let [src (path "abs-src")]
+      (fs/create-dirs src)
+      (fs/create-sym-link (fs/path src "passwd") "/etc/passwd")
+      (let [data (problem #(unpack! (gnu-tar! (path "abs.tar") "--directory" (str src) "passwd") (path "abs-out") 0))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (seq (:escaping data)))
+        (is (not (fs/exists? (path "abs-out" "passwd") {:nofollow-links true})))))))

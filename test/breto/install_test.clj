@@ -398,14 +398,19 @@
     (is (= :done (store/with-store-lock (config) (fn [_] (reset! waited true)) (constantly :done))))
     (is (false? @waited))))
 
-(defn- editor [extra]
+(defn- editor
+  "The editor package as a tree, with `extra` merged over it."
+  [extra]
   (s/normalize (merge {:name "editor" :source {:github "acme/editor"}
                              :asset "editor.tar.gz" :strip 1 :layout :tree
                              :bins {"ed" "bin/ed"}}
                             extra)))
 
-(defn- serve-editor [archive]
-  (fake-io {"https://github.com/acme/editor/releases/download/v2.0.0/editor.tar.gz" archive}
+(defn- serve-editor
+  "An io serving editor v2.0.0 with `archive` as its asset, under the
+  archive's own file name."
+  [archive]
+  (fake-io {(str "https://github.com/acme/editor/releases/download/v2.0.0/" (fs/file-name archive)) archive}
            {"https://github.com/acme/editor/releases/latest" "{\"tag_name\":\"v2.0.0\"}"}))
 
 (deftest tree-layout-fails-on-a-missing-named-completion
@@ -416,28 +421,42 @@
     (is (= :path-missing (:breto/problem data)))
     (is (= "share/ed.bash" (:path data)))))
 
+(defn- installed-problem
+  "The data of the problem installing `pkg` from `archive` throws, or nil."
+  [archive pkg]
+  (try (install/install! (config) (serve-editor archive) pkg {:verify? false})
+       nil
+       (catch clojure.lang.ExceptionInfo e (ex-data e))))
+
 (deftest tree-layout-refuses-commands-outside-the-tree
   (let [secret (fs/path *root* "secret")
         src (fs/path *root* "src" "release")
-        out (fs/path *root* "assets" "editor.tar.gz")]
+        archive! (fn [name flag]
+                   (let [out (fs/path *root* "assets" name)]
+                     (process/shell "tar" "--create" flag "--file" (str out) "--directory" (str (fs/parent src)) "release")
+                     out))]
     (spit (str secret) "key")
     (fs/set-posix-file-permissions secret "rw-------")
     (fs/create-dirs (fs/path src "bin"))
     (fs/create-sym-link (fs/path src "bin" "ed") secret)
-    (fs/create-dirs (fs/parent out))
-    (process/shell "tar" "--create" "--gzip" "--file" (str out) "--directory" (str (fs/parent src)) "release")
-    (let [data (try (install/install! (config) (serve-editor out) (editor {}) {:verify? false})
-                    nil
-                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-      (is (= :path-missing (:breto/problem data)))
-      (is (= "rw-------" (fs/posix->str (fs/posix-file-permissions secret)))))))
+    (fs/create-dirs (fs/path *root* "assets"))
+    (testing "a gzip archive is refused while it unpacks"
+      (let [data (installed-problem (archive! "editor.tar.gz" "--gzip") (editor {}))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (= ["release/bin/ed"] (:escaping data)))))
+    (testing "an archive the tar program unpacks is refused when its commands are placed"
+      (let [data (installed-problem (archive! "editor.tar.zst" "--zstd") (editor {:asset "editor.tar.zst"}))]
+        (is (= :path-missing (:breto/problem data)))))
+    (is (= "rw-------" (fs/posix->str (fs/posix-file-permissions secret))))))
 
 (deftest man-pages-never-copy-a-file-from-outside-the-archive
+  ;; A gzip archive with such a link is refused while it unpacks; the tar
+  ;; program creates it, so the man page step has to leave it behind.
   (let [secret (fs/path *root* "secret")
         src (fs/path *root* "src" "release")
-        out (fs/path *root* "assets" "editor.tar.gz")
+        out (fs/path *root* "assets" "editor.tar.zst")
         cfg (config)
-        pkg (s/normalize {:name "editor" :source {:github "acme/editor"} :asset "editor.tar.gz" :strip 1
+        pkg (s/normalize {:name "editor" :source {:github "acme/editor"} :asset "editor.tar.zst" :strip 1
                           :bins {"ed" "bin/ed"} :man ["man/*.1"]})]
     (spit (str secret) "key")
     (fs/create-dirs (fs/path src "bin"))
@@ -446,7 +465,7 @@
     (spit (str (fs/path src "man" "ed.1")) "page")
     (fs/create-sym-link (fs/path src "man" "leak.1") secret)
     (fs/create-dirs (fs/parent out))
-    (process/shell "tar" "--create" "--gzip" "--file" (str out) "--directory" (str (fs/parent src)) "release")
+    (process/shell "tar" "--create" "--zstd" "--file" (str out) "--directory" (str (fs/parent src)) "release")
     (install/install! cfg (serve-editor out) pkg {:verify? false})
     (let [dir (store/version-dir cfg "editor" "2.0.0")]
       (is (= "page" (slurp (str (fs/path dir "man" "ed.1")))))
