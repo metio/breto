@@ -102,7 +102,7 @@ breto reads the file given with `--config`, else the one `BRETO_CONFIG` names, e
 | `:desktop-dir` | Where desktop entries are linked; nil links none. | `$XDG_DATA_HOME/applications` on Linux and the BSDs, none elsewhere |
 | `:desktop-entries` | Which packages get a desktop entry: `true` every one whose definition declares one, `false` none, `{:except ["lightning"]}` all but the named ones; see [Desktop entries](#desktop-entries). | `true` |
 
-breto also reads the rate-limit headers of every response. When a host has no requests left (`x-ratelimit-remaining: 0`) or sends `retry-after`, the next package waits until that host accepts requests again, or for `:delay` if that applies and is longer. A package refused by a rate limit that names a wait is retried once after it.
+breto also reads the rate-limit headers of every response. When a host has no requests left (`x-ratelimit-remaining: 0`) or sends `retry-after` (in seconds or as an HTTP date), the next package waits until that host accepts requests again, or for `:delay` if that applies and is longer. A package refused by a rate limit that names a wait is retried once after it.
 
 Configure `:token-command`, or set `GITHUB_TOKEN` or `GH_TOKEN`, to raise GitHub's API limit from 60 requests an hour. breto calls the API once for each download it verifies and once for each lookup of a rolling release.
 

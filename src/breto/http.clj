@@ -6,21 +6,19 @@
   which bounds each one by deadlines and a body limit. Lookups read their
   body into memory; downloads stream it to a file."
   (:require [breto.log :as log]
-            [briko.fs :as bfs]
             [briko.http :as http]
-            [clojure.java.io :as io]
+            [briko.http.json :as hjson]
             [clojure.string :as str])
-  (:import (java.io ByteArrayInputStream InputStream)
-           (java.nio ByteBuffer)
-           (java.nio.charset StandardCharsets)
-           (java.util.zip GZIPInputStream InflaterInputStream)))
+  (:import (java.nio.charset StandardCharsets)))
 
 (def max-body-bytes
   "The largest body a lookup reads, after decoding. The largest document breto
   fetched for a definition of the package registry on 2026-11-28 was the
   abbreviated npm document of renovate, 37695413 bytes; GitHub release
   listings reached 11055127 bytes (sigstore/cosign). The limit leaves room
-  for those to grow while keeping a hostile server from filling memory."
+  for those to grow while keeping a hostile server from filling memory.
+  briko.http holds the received and the decoded bytes to it, so a small
+  gzip body cannot expand without bound."
   (* 128 1024 1024))
 
 (def ^:private lookup-options
@@ -33,12 +31,14 @@
   its headers nor the next bytes of the body, has stalled: a link at
   1 Mbit/s still moves several megabytes in that time, and the bound
   covers the wait for the headers, where a forge assembles a release
-  listing, with room to spare over the seconds that takes."
+  listing, with room to spare over the seconds that takes. Lookups ask
+  for gzip and deflate, which shrink a JSON document about fifteen times."
   {:connect-timeout-ms 10000
    :timeout-ms 300000
    :idle-timeout-ms 30000
    :max-bytes max-body-bytes
-   :max-redirects 5})
+   :max-redirects 5
+   :decompress? true})
 
 (def ^:private unreachable
   "The refusals of briko.http that say the host was not reached in time, or
@@ -47,22 +47,25 @@
     ::http/idle-timeout ::http/failed ::http/interrupted})
 
 (def ^:private kept-headers
+  "The headers a refusal keeps, those that name a wait."
   ["x-ratelimit-remaining" "x-ratelimit-reset" "retry-after"])
 
-(defn- now []
+(defn- now
+  "The time in epoch seconds."
+  []
   (quot (System/currentTimeMillis) 1000))
 
 (defn rate-wait
-  "Seconds a host asks for before its next request, read from one response's
-  headers at `now` (epoch seconds): its retry-after, or the time until its
-  rate limit resets once no requests remain."
+  "Whole seconds a host asks for before its next request, read from one
+  response's headers (name to first value) at `now` (epoch seconds) by
+  briko.http.json/rate-wait-ms: its Retry-After, in seconds or as an HTTP
+  date, or the time until its rate limit resets once no requests remain."
   [headers now]
-  (let [number #(some-> (get headers %) str parse-long)
-        retry (number "retry-after")
-        reset (when (= 0 (number "x-ratelimit-remaining")) (number "x-ratelimit-reset"))]
-    (max 0 (or retry 0) (if reset (- reset now) 0))))
+  (let [ms (hjson/rate-wait-ms (update-vals headers vector) (* 1000 (long now)))]
+    (quot (+ ms 999) 1000)))
 
 (defonce ^:private not-before
+  ;; host -> the epoch second from which it accepts requests again
   (atom {}))
 
 (defn upstream-wait
@@ -77,11 +80,16 @@
        (contains? #{403 429} status)
        (pos? (rate-wait headers (now)))))
 
-(defn- note-wait! [url headers]
+(defn- note-wait!
+  "Remembers the wait the host of `url` asks for in `headers`."
+  [url headers]
   (let [t (now)]
     (swap! not-before assoc (.getHost (java.net.URI. url)) (+ t (rate-wait headers t)))))
 
-(defn- ok! [url {:keys [status headers] :as response}]
+(defn- ok!
+  "`response` to a GET of `url` once its wait is noted, or an :http-status
+  problem unless its status is 2xx."
+  [url {:keys [status headers] :as response}]
   (log/debug "GET" url "->" status)
   (note-wait! url headers)
   (when-not (<= 200 status 299)
@@ -104,63 +112,42 @@
                       limit (assoc :limit limit))
                     e))))
 
-(defn- with-defaults
-  "`headers` with the client's name and the encoding it decodes, unless the
-  caller names them already."
+(defn- with-name
+  "`headers` naming the client as breto, unless the caller names it already."
   [headers]
-  (let [named (set (map (comp str/lower-case name) (keys headers)))]
-    (cond-> (or headers {})
-      (not (named "user-agent")) (assoc "User-Agent" "breto")
-      (not (named "accept-encoding")) (assoc "Accept-Encoding" "gzip"))))
+  (cond-> (or headers {})
+    (not-any? #(= "user-agent" (str/lower-case (name %))) (keys headers)) (assoc "User-Agent" "breto")))
 
 (defn- lookup
-  "The answer to a `method` request for `url`, each header reduced to its
-  first value, as breto's bookkeeping reads them."
+  "The answer to a `method` request for `url` with `headers` under `opts`,
+  each header reduced to its first value, as breto's bookkeeping reads
+  them. A body sent gzip- or deflate-encoded arrives decoded."
   [method url headers opts]
   (let [response (try
-                   (http/request method url (assoc opts :headers (with-defaults headers)))
+                   (http/request method url (assoc opts :headers (with-name headers)))
                    (catch clojure.lang.ExceptionInfo e
                      (if (http/refusal? e)
                        (refused! (str/upper-case (name method)) url e)
                        (throw e))))]
     (update response :headers update-vals first)))
 
-(defn- refuse-body! [url reason data]
-  (throw (ex-info (str "GET " url " failed: " reason)
-                  (merge {:breto/problem :http-refused :url url} data))))
-
-(defn- decoded
-  "The body of `response` with its content encoding undone, within
-  `max-body-bytes`. Compression shrinks a JSON document about fifteen times,
-  so the limit applies to the decoded bytes; otherwise a small gzip body
-  could expand without bound."
-  ^bytes [url {:keys [headers body]}]
-  (let [encoding (some-> (get headers "content-encoding") str/trim str/lower-case)]
-    (case encoding
-      (nil "" "identity") body
-      "gzip" (let [bs (try (with-open [in (GZIPInputStream. (ByteArrayInputStream. ^bytes body))]
-                             (.readNBytes in (int (inc max-body-bytes))))
-                           (catch java.io.IOException _
-                             (refuse-body! url "the gzip body is corrupt" {:exception "content-encoding"})))]
-               (when (< (long max-body-bytes) (alength ^bytes bs))
-                 (refuse-body! url (str "the decoded body is larger than " max-body-bytes " bytes")
-                               {:exception "too-large" :limit max-body-bytes}))
-               bs)
-      (refuse-body! url (str "the body is encoded as " encoding ", which breto did not ask for")
-                    {:exception "content-encoding"}))))
-
 (defn exists?
-  "Whether `url` answers a HEAD request with success, after redirects."
-  [url]
-  (let [{:keys [status headers]} (lookup :head url {} lookup-options)]
-    (log/debug "HEAD" url "->" status)
-    (note-wait! url headers)
-    (<= 200 status 299)))
+  "Whether `url` answers a HEAD request with success, after redirects.
+  `opts` go to briko.http over the bounds of a lookup: a :transport, or a
+  bound a caller narrows."
+  ([url] (exists? url nil))
+  ([url opts]
+   (let [{:keys [status headers]} (lookup :head url {} (merge lookup-options opts))]
+     (log/debug "HEAD" url "->" status)
+     (note-wait! url headers)
+     (<= 200 status 299))))
 
 (defn get-text
-  "The body of a successful GET of `url` with `headers`, as UTF-8 text."
-  [url headers]
-  (String. (decoded url (ok! url (lookup :get url headers lookup-options))) StandardCharsets/UTF_8))
+  "The body of a successful GET of `url` with `headers`, as UTF-8 text.
+  `opts` go to briko.http over the bounds of a lookup, as in `exists?`."
+  ([url headers] (get-text url headers nil))
+  ([url headers opts]
+   (String. ^bytes (:body (ok! url (lookup :get url headers (merge lookup-options opts)))) StandardCharsets/UTF_8)))
 
 (def max-download-bytes
   "The largest release asset a download writes. The largest asset of a
@@ -182,48 +169,16 @@
   transfer, however slow, never comes near it. The body goes to a staged file
   beside the target and replaces it only once complete. It is not forced
   to disk, because the file is verified and unpacked right after and a
-  crash before that leaves nothing installed."
+  crash before that leaves nothing installed. A download asks for the file
+  unencoded, since the checksum covers the decoded file; a server that
+  gzips or deflates every answer anyway has it decoded as it streams, with
+  the limit on the decoded bytes."
   {:connect-timeout-ms 10000
    :timeout-ms (* 4 60 60 1000)
    :idle-timeout-ms 60000
    :max-bytes max-download-bytes
-   :max-redirects 5})
-
-(defn- decode-file!
-  "Replaces `dest`, a body a server sent with `encoding` although breto asked
-  for none, by its decoded bytes, within `max-download-bytes`, and returns
-  their count. The client sent `Accept-Encoding: identity`, yet a server that
-  compresses every answer still does so, and the checksum covers the
-  decoded file."
-  [url dest encoding]
-  (let [decoder (case encoding
-                  "gzip" #(GZIPInputStream. %)
-                  "deflate" #(InflaterInputStream. %)
-                  (refuse-body! url (str "the body is encoded as " encoding ", which breto did not ask for")
-                                {:exception "content-encoding"}))
-        written (volatile! 0)]
-    (bfs/atomic-write!
-     dest
-     (fn [^java.nio.channels.FileChannel channel]
-       ;; A read failure is rethrown as an ex-info, which briko.fs passes on
-       ;; unchanged, where an IOException would become a failed write.
-       (let [corrupt #(refuse-body! url (str "the " encoding " body is corrupt") {:exception "content-encoding"})
-             in ^InputStream (try (decoder (io/input-stream (str dest)))
-                                  (catch java.io.IOException _ (corrupt)))
-             buffer (byte-array 65536)]
-         (with-open [in in]
-           (loop []
-             (let [n (try (.read in buffer) (catch java.io.IOException _ (corrupt)))]
-               (when (pos? n)
-                 (when (< (long max-download-bytes) (+ (long @written) n))
-                   (refuse-body! url (str "the decoded body is larger than " max-download-bytes " bytes")
-                                 {:exception "too-large" :limit max-download-bytes}))
-                 (let [bb (ByteBuffer/wrap buffer 0 n)]
-                   (while (.hasRemaining bb) (.write channel bb)))
-                 (vswap! written + n)
-                 (recur)))))))
-     {:fsync? false})
-    @written))
+   :max-redirects 5
+   :decompress? true})
 
 (defn- download-refused!
   "Rethrows the briko.http refusal `e` of a download as a breto problem, as
@@ -253,33 +208,39 @@
   the expected total, when the server states one. `dest` is replaced only by
   a complete body of a 2xx answer: a body shorter than its stated length,
   over `max-download-bytes`, stalled or past the deadline leaves `dest` as
-  it was, so an unverified install never keeps a truncated file. The
-  request asks for the file unencoded; a server that encodes it anyway has
-  it decoded, with the decoded size reported last."
-  ([url dest] (download! url dest nil))
-  ([url dest on-bytes]
+  it was, so an unverified install never keeps a truncated file. `opts` go
+  to briko.http over the bounds of a download: a :transport, or a bound a
+  caller narrows."
+  ([url dest] (download! url dest nil nil))
+  ([url dest on-bytes] (download! url dest on-bytes nil))
+  ([url dest on-bytes opts]
    (let [progress (volatile! [0 nil])
          track (fn [done size]
                  (vreset! progress [done size])
                  (when on-bytes (on-bytes done size)))
          response (try
-                    (http/request :get url (assoc download-options
+                    (http/request :get url (assoc (merge download-options opts)
                                                   :headers {"User-Agent" "breto" "Accept-Encoding" "identity"}
                                                   :as {:file (str dest) :fsync? false :on-progress track}))
                     (catch clojure.lang.ExceptionInfo e
                       (if (http/refusal? e)
                         (download-refused! url dest e @progress)
-                        (throw e))))
-         response (update response :headers update-vals first)
-         _ (ok! url response)
-         encoding (some-> (get-in response [:headers "content-encoding"]) str/trim str/lower-case)]
-     (when-not (contains? #{nil "" "identity"} encoding)
-       (let [decoded (decode-file! url dest encoding)]
-         (when on-bytes (on-bytes decoded nil)))))))
+                        (throw e))))]
+     (ok! url (update response :headers update-vals first))
+     nil)))
+
+(defn client
+  "The network operations the installer needs, each passing `opts` to
+  briko.http: nil for the real network, or {:transport t} to answer from
+  another `briko.http/Transport`, such as briko.http.fake in tests."
+  [opts]
+  {:get-text (fn [url headers] (get-text url headers opts))
+   :download! (fn
+                ([url dest] (download! url dest nil opts))
+                ([url dest on-bytes] (download! url dest on-bytes opts)))
+   :exists? (fn [url] (exists? url opts))
+   :upstream-wait upstream-wait})
 
 (def io
-  "The network operations the installer needs, as a map so tests can swap them."
-  {:get-text get-text
-   :download! download!
-   :exists? exists?
-   :upstream-wait upstream-wait})
+  "The network operations the installer needs, on the real network."
+  (client nil))

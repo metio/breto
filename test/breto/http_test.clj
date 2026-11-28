@@ -5,7 +5,9 @@
   (:require [babashka.fs :as fs]
             [breto.diagnose :as diagnose]
             [breto.http :as http]
-            [clojure.test :refer [deftest is]]
+            [briko.http :as bhttp]
+            [briko.http.fake :as fake]
+            [clojure.test :refer [deftest is testing]]
             [org.httpkit.server :as httpkit]))
 
 (deftest exhausted-limits-wait-until-the-reset
@@ -22,8 +24,13 @@
 (deftest resets-in-the-past-need-no-wait
   (is (= 0 (http/rate-wait {"x-ratelimit-remaining" "0" "x-ratelimit-reset" "900"} 1000))))
 
-(deftest http-dates-in-retry-after-are-ignored
-  (is (= 0 (http/rate-wait {"retry-after" "Wed, 28 Oct 2026 07:28:00 GMT"} 1000))))
+(deftest http-dates-in-retry-after-are-honoured
+  (let [at (.getEpochSecond (java.time.Instant/parse "2026-10-28T07:28:00Z"))]
+    (is (= 90 (http/rate-wait {"retry-after" "Wed, 28 Oct 2026 07:28:00 GMT"} (- at 90))))
+    (is (= 0 (http/rate-wait {"retry-after" "Wed, 28 Oct 2026 07:28:00 GMT"} (+ at 90))))))
+
+(deftest fractions-in-retry-after-are-ignored
+  (is (= 0 (http/rate-wait {"retry-after" "0.5"} 1000))))
 
 (deftest only-refusals-naming-a-wait-count-as-rate-limited
   (is (http/rate-limited? {:breto/problem :http-status :status 429 :headers {"retry-after" "5"}}))
@@ -83,8 +90,45 @@
     (swap! seen conj (select-keys req [:uri :request-method :headers]))
     (respond req)))
 
-(defn- problem-of [f]
+(defn- problem-of
+  "The data of the problem `f` throws, or nil when it throws none."
+  [f]
   (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))
+
+(def ^:private asset-url "https://downloads.test/asset.tar.gz")
+
+(def ^:private document-url "https://api.test/v")
+
+(defn- answering
+  "A fake transport answering every GET and HEAD with `response`."
+  [response]
+  (fake/transport [[(constantly true) response]]))
+
+(defn- gzipped-zeros
+  "The gzip encoding of `n` zero bytes, streamed so a large `n` needs no
+  buffer of that size."
+  ^bytes [n]
+  (let [out (java.io.ByteArrayOutputStream.)
+        chunk (byte-array 65536)]
+    (with-open [gz (java.util.zip.GZIPOutputStream. out)]
+      (loop [left (long n)]
+        (when (pos? left)
+          (.write gz chunk 0 (int (min left (alength chunk))))
+          (recur (- left (alength chunk))))))
+    (.toByteArray out)))
+
+(defn- trickling-body
+  "A fake body that sends `n` bytes of the letter a, one every `gap-ms`."
+  [n gap-ms]
+  (fn []
+    (let [left (atom n)]
+      (proxy [java.io.InputStream] []
+        (read
+          ([] (if (pos? @left) (do (Thread/sleep (long gap-ms)) (swap! left dec) 97) -1))
+          ([bs] (.read ^java.io.InputStream this bs 0 (alength ^bytes bs)))
+          ([bs off len] (if (pos? @left)
+                          (do (Thread/sleep (long gap-ms)) (swap! left dec) (aset-byte bs off 97) 1)
+                          -1)))))))
 
 (def ^:private bearer
   ;; built at run time, so the source holds no token-shaped literal
@@ -183,13 +227,13 @@
   (with-raw-server (fn [_ out] (write-ascii out "HTTP/1.1 200 OK\r\nContent-Length: 734003200\r\nConnection: close\r\n\r\n"))
     (fn [a] (is (true? (http/exists? (str a "/big.tar.gz")))))))
 
-(deftest lookups-name-breto-and-ask-for-gzip
+(deftest lookups-name-breto-and-ask-for-gzip-and-deflate
   (let [seen (atom [])]
     (with-servers [(recording seen (fn [_] {:status 200 :body "ok"}))]
       (fn [a]
         (http/get-text (str a "/v") {})
         (is (= "breto" (get-in (first @seen) [:headers "user-agent"])))
-        (is (= "gzip" (get-in (first @seen) [:headers "accept-encoding"])))))))
+        (is (= "gzip, deflate" (get-in (first @seen) [:headers "accept-encoding"])))))))
 
 (deftest endless-redirects-stop-after-five
   (let [seen (atom [])]
@@ -211,27 +255,26 @@
     (is (= "connect-failed" (:exception (problem-of #(http/get-text (str "http://127.0.0.1:" port "/v") {})))))))
 
 (deftest bodies-beyond-the-limit-are-refused
-  (with-servers [(fn [_] {:status 200 :body (apply str (repeat 5000 "a"))})]
-    (fn [a]
-      (with-redefs [http/lookup-options (assoc @#'http/lookup-options :max-bytes 4096)]
-        (let [data (problem-of #(http/get-text (str a "/v") {}))]
-          (is (= :http-refused (:breto/problem data)))
-          (is (= "too-large" (:exception data)))
-          (is (= 4096 (:limit data)))))
-      (with-redefs [http/lookup-options (assoc @#'http/lookup-options :max-bytes 5000)]
-        (is (= 5000 (count (http/get-text (str a "/v") {})))
-            "a body at the limit is read whole")))))
+  (doseq [[what response] [["a stated length" {:headers {"content-length" (str (inc http/max-body-bytes))}
+                                               :body (fake/sized-body 0)}]
+                           ["a body without a length" {:body (fake/sized-body (inc http/max-body-bytes))}]]]
+    (let [data (problem-of #(http/get-text document-url {} {:transport (answering response)}))]
+      (is (= :http-refused (:breto/problem data)) what)
+      (is (= "too-large" (:exception data)) what)
+      (is (= http/max-body-bytes (:limit data)) what)))
+  (is (= http/max-body-bytes
+         (count (http/get-text document-url {} {:transport (answering {:body (fake/sized-body http/max-body-bytes)})})))
+      "a body at the limit is read whole"))
 
 (deftest gzip-bodies-are-held-to-the-limit-once-decoded
-  (let [plain (.getBytes (apply str (repeat 5000 "a")))]
-    (serving plain (constantly true)
-             (fn [url]
-               (with-redefs [http/max-body-bytes 4096]
-                 (let [data (problem-of #(http/get-text url {}))]
-                   (is (= :http-refused (:breto/problem data)))
-                   (is (= "too-large" (:exception data)))))
-               (with-redefs [http/max-body-bytes 5000]
-                 (is (= 5000 (count (http/get-text url {})))))))))
+  (let [over (answering {:headers {"content-encoding" "gzip"} :body (gzipped-zeros (inc http/max-body-bytes))})
+        data (problem-of #(http/get-text document-url {} {:transport over}))]
+    (is (= :http-refused (:breto/problem data)))
+    (is (= "too-large" (:exception data)))
+    (is (= http/max-body-bytes (:limit data))))
+  (is (= 5000 (count (http/get-text document-url {}
+                                    {:transport (answering {:headers {"content-encoding" "gzip"}
+                                                            :body (gzipped-zeros 5000)})})))))
 
 (deftest encodings-breto-did-not-ask-for-are-refused
   (with-servers [(fn [{:keys [uri]}]
@@ -239,21 +282,23 @@
                     :headers {"Content-Encoding" (if (= "/br" uri) "br" "gzip")}
                     :body "not compressed"})]
     (fn [a]
-      (is (= "content-encoding" (:exception (problem-of #(http/get-text (str a "/br") {})))))
-      (is (= "content-encoding" (:exception (problem-of #(http/get-text (str a "/gz") {}))))))))
+      (is (= "bad-encoding" (:exception (problem-of #(http/get-text (str a "/br") {})))))
+      (is (= "bad-encoding" (:exception (problem-of #(http/get-text (str a "/gz") {}))))))))
 
-(deftest a-trickling-body-is-cut-off-at-the-deadline
-  (with-raw-server (fn [line out]
-                     (write-ascii out "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
-                     (if (re-find #"/slow" line)
-                       (dotimes [_ 4] (Thread/sleep 400) (write-ascii out "a"))
-                       (write-ascii out "aaaa")))
-    (fn [a]
-      (with-redefs [http/lookup-options (assoc @#'http/lookup-options :timeout-ms 600)]
-        (let [data (problem-of #(http/get-text (str a "/slow") {}))]
-          (is (= :network (:breto/problem data)))
-          (is (= "timeout" (:exception data))))
-        (is (= "aaaa" (http/get-text (str a "/fast") {})) "a prompt body arrives within the same deadline")))))
+(deftest deflated-text-arrives-decoded
+  (let [plain (.getBytes "{\"tag_name\":\"v1\"}" "UTF-8")
+        deflated (let [out (java.io.ByteArrayOutputStream.)]
+                   (with-open [d (java.util.zip.DeflaterOutputStream. out)] (.write d plain))
+                   (.toByteArray out))]
+    (is (= "{\"tag_name\":\"v1\"}"
+           (http/get-text document-url {} {:transport (answering {:headers {"content-encoding" "deflate"} :body deflated})})))))
+
+(deftest a-body-cut-off-at-the-deadline-is-a-network-problem
+  (let [data (problem-of #(http/get-text document-url {} {:transport (answering {:body (fake/partial-body "ab" ::bhttp/timeout)})}))]
+    (is (= :network (:breto/problem data)))
+    (is (= "timeout" (:exception data))))
+  (is (= "aaaa" (http/get-text document-url {} {:transport (answering {:body "aaaa"})}))
+      "a prompt body arrives within the same deadline"))
 
 (deftest refusals-are-explained
   (doseq [reason ["insecure-url" "too-large" "too-many-redirects" "redirect-refused" "content-encoding"]]
@@ -318,21 +363,21 @@
 
 (deftest a-download-over-the-limit-is-refused-and-leaves-the-target-as-it-was
   (let [dest (target-holding "earlier")]
-    (with-servers [(fn [{:keys [uri]}]
-                     (if (= "/chunked" uri)
-                       {:status 200 :body (java.io.ByteArrayInputStream. (.getBytes (apply str (repeat 5000 "a"))))}
-                       {:status 200 :body (apply str (repeat 5000 "a"))}))]
-      (fn [a]
-        (with-redefs [http/download-options (assoc @#'http/download-options :max-bytes 4096)]
-          (doseq [path ["/stated" "/chunked"]]
-            (let [data (problem-of #(http/download! (str a path) dest))]
-              (is (= :http-refused (:breto/problem data)) path)
-              (is (= "too-large" (:exception data)) path)
-              (is (= 4096 (:limit data)) path)
-              (is (= "earlier" (slurp dest)) path))))
-        (with-redefs [http/download-options (assoc @#'http/download-options :max-bytes 5000)]
-          (http/download! (str a "/stated") dest)
-          (is (= 5000 (fs/size dest)) "a body at the limit is written whole"))))))
+    (testing "a stated length over breto's limit"
+      (let [t (answering {:headers {"content-length" (str (inc http/max-download-bytes))} :body (fake/sized-body 0)})
+            data (problem-of #(http/download! asset-url dest nil {:transport t}))]
+        (is (= :http-refused (:breto/problem data)))
+        (is (= "too-large" (:exception data)))
+        (is (= http/max-download-bytes (:limit data)))
+        (is (= "earlier" (slurp dest)))))
+    (testing "a body without a length, against a limit the caller narrows"
+      (let [t (answering {:body (fake/sized-body 5000)})
+            data (problem-of #(http/download! asset-url dest nil {:transport t :max-bytes 4096}))]
+        (is (= "too-large" (:exception data)))
+        (is (= 4096 (:limit data)))
+        (is (= "earlier" (slurp dest)))
+        (http/download! asset-url dest nil {:transport t :max-bytes 5000})
+        (is (= 5000 (fs/size dest)) "a body at the limit is written whole")))))
 
 (deftest a-download-cut-short-leaves-the-target-as-it-was
   (let [dest (target-holding "earlier")]
@@ -344,17 +389,14 @@
         (is (= ["asset.tar.gz"] (map (comp str fs/file-name) (fs/list-dir (fs/parent dest))))
             "no staged file is left beside the target")))))
 
-(deftest a-trickling-download-is-cut-off-at-the-deadline
-  (let [dest (target-holding "earlier")]
-    (with-raw-server (fn [_ out]
-                       (write-ascii out "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
-                       (dotimes [_ 4] (Thread/sleep 400) (write-ascii out "a")))
-      (fn [a]
-        (with-redefs [http/download-options (assoc @#'http/download-options :timeout-ms 600)]
-          (let [data (problem-of #(http/download! (str a "/slow") dest))]
-            (is (= :network (:breto/problem data)))
-            (is (= "timeout" (:exception data)))
-            (is (= "earlier" (slurp dest)))))))))
+(deftest a-download-cut-off-at-the-deadline-leaves-the-target-as-it-was
+  (let [dest (target-holding "earlier")
+        t (answering {:headers {"content-length" "4"} :body (fake/partial-body "ab" ::bhttp/timeout)})
+        data (problem-of #(http/download! asset-url dest nil {:transport t}))]
+    (is (= :network (:breto/problem data)))
+    (is (= "timeout" (:exception data)))
+    (is (= 2 (:received data)))
+    (is (= "earlier" (slurp dest)))))
 
 (defn- with-stalling-server
   "Calls `f` with the base URL of a local server that answers with the
@@ -382,24 +424,20 @@
   (remove #{(str (fs/file-name dest))} (map (comp str fs/file-name) (fs/list-dir (fs/parent dest)))))
 
 (deftest a-download-stalled-mid-body-past-its-deadline-is-a-broken-off-network-problem
-  (let [dest (target-holding "earlier")]
-    (with-stalling-server "ab"
-      (fn [a]
-        (with-redefs [http/download-options (assoc @#'http/download-options :timeout-ms 800)]
-          (let [data (problem-of #(http/download! (str a "/asset") dest))]
-            (is (= :network (:breto/problem data)))
-            (is (= "timeout" (:exception data)))
-            (is (= 2 (:received data)))
-            (is (= "earlier" (slurp dest)))
-            (is (empty? (staged-files dest)) "no staged file is left beside the target")))))))
+  (let [dest (target-holding "earlier")
+        t (answering {:headers {"content-length" "10"} :body (fake/stalled-body "ab")})
+        data (problem-of #(http/download! asset-url dest nil {:transport t :timeout-ms 800}))]
+    (is (= :network (:breto/problem data)))
+    (is (= "timeout" (:exception data)))
+    (is (= 2 (:received data)))
+    (is (= "earlier" (slurp dest)))
+    (is (empty? (staged-files dest)) "no staged file is left beside the target")))
 
 (deftest a-lookup-stalled-mid-body-past-its-deadline-is-a-network-problem
-  (with-stalling-server "ab"
-    (fn [a]
-      (with-redefs [http/lookup-options (assoc @#'http/lookup-options :timeout-ms 800)]
-        (let [data (problem-of #(http/get-text (str a "/v") {}))]
-          (is (= :network (:breto/problem data)))
-          (is (= "timeout" (:exception data))))))))
+  (let [t (answering {:headers {"content-length" "10"} :body (fake/stalled-body "ab")})
+        data (problem-of #(http/get-text document-url {} {:transport t :timeout-ms 800}))]
+    (is (= :network (:breto/problem data)))
+    (is (= "timeout" (:exception data)))))
 
 (deftest a-download-trickling-within-its-bounds-arrives-whole
   (let [dest (target-holding "earlier")]
@@ -424,74 +462,60 @@
   (is (= 30000 (:idle-timeout-ms @#'http/lookup-options))))
 
 (defn- idle-bound
-  "The options `opts` with an idle bound of `ms` and a deadline long enough
-  that a test reaching it fails instead of passing late."
-  [opts ms]
-  (assoc opts :idle-timeout-ms ms :timeout-ms 10000))
+  "Options with an idle bound of `ms`, a deadline long enough that a test
+  reaching it fails instead of passing late, and the transport `t`."
+  [t ms]
+  {:transport t :idle-timeout-ms ms :timeout-ms 10000})
 
 (deftest a-download-stalled-mid-body-is-refused-as-stalled-and-leaves-the-target-as-it-was
-  (let [dest (target-holding "earlier")]
-    (with-stalling-server "ab"
-      (fn [a]
-        (with-redefs [http/download-options (idle-bound @#'http/download-options 300)]
-          (let [started (System/nanoTime)
-                data (problem-of #(http/download! (str a "/asset") dest))]
-            (is (= :network (:breto/problem data)))
-            (is (= "idle-timeout" (:exception data)))
-            (is (= 300 (:limit data)))
-            (is (= 2 (:received data)))
-            (is (= 10 (:expected data)))
-            (is (< (/ (- (System/nanoTime) started) 1e6) 5000) "refused long before the deadline")
-            (is (= "earlier" (slurp dest)))
-            (is (empty? (staged-files dest)) "no staged file is left beside the target")
-            (is (re-find #"sent nothing for 300 ms after 2 of 10 bytes"
-                         (:summary (diagnose/diagnose (ex-info "x" data) {}))))))))))
+  (let [dest (target-holding "earlier")
+        t (answering {:headers {"content-length" "10"} :body (fake/partial-body "ab" ::bhttp/idle-timeout)})
+        data (problem-of #(http/download! asset-url dest nil {:transport t}))]
+    (is (= :network (:breto/problem data)))
+    (is (= "idle-timeout" (:exception data)))
+    (is (= 60000 (:limit data)) "breto's own idle bound")
+    (is (= 2 (:received data)))
+    (is (= 10 (:expected data)))
+    (is (= "earlier" (slurp dest)))
+    (is (empty? (staged-files dest)) "no staged file is left beside the target")
+    (is (re-find #"sent nothing for 60 s after 2 of 10 bytes"
+                 (:summary (diagnose/diagnose (ex-info "x" data) {}))))))
 
 (deftest a-download-whose-server-sends-no-headers-is-refused-as-stalled
   (let [dest (target-holding "earlier")
-        release (promise)]
-    (try
-      (with-raw-server (fn [_ _] (deref release 30000 nil))
-        (fn [a]
-          (with-redefs [http/download-options (idle-bound @#'http/download-options 300)]
-            (let [data (problem-of #(http/download! (str a "/asset") dest))]
-              (is (= :network (:breto/problem data)))
-              (is (= "idle-timeout" (:exception data)))
-              (is (nil? (:received data)))
-              (is (= "earlier" (slurp dest)))
-              (is (re-find #"^The server sent nothing for 300 ms, so"
-                           (:summary (diagnose/diagnose (ex-info "x" data) {}))))))))
-      (finally (deliver release true)))))
+        data (problem-of #(http/download! asset-url dest nil {:transport (answering (fake/timed-out))}))]
+    (is (= :network (:breto/problem data)))
+    (is (= "idle-timeout" (:exception data)) "the idle bound is shorter than the deadline")
+    (is (nil? (:received data)))
+    (is (= "earlier" (slurp dest)))
+    (is (re-find #"^The server sent nothing for 60 s, so"
+                 (:summary (diagnose/diagnose (ex-info "x" data) {}))))))
 
 (deftest a-download-trickling-under-the-idle-bound-arrives-whole
   (let [dest (target-holding "earlier")]
-    (with-trickling-server 8 100
-      (fn [a]
-        (with-redefs [http/download-options (idle-bound @#'http/download-options 400)]
-          (http/download! (str a "/asset") dest)
-          (is (= "aaaaaaaa" (slurp dest)) "800 ms in all, more than the idle bound, in gaps below it"))))))
+    (http/download! asset-url dest nil (idle-bound (answering {:body (trickling-body 8 100)}) 400))
+    (is (= "aaaaaaaa" (slurp dest)) "800 ms in all, more than the idle bound, in gaps below it")))
 
 (deftest a-lookup-stalled-mid-body-is-refused-as-stalled
-  (with-stalling-server "ab"
-    (fn [a]
-      (with-redefs [http/lookup-options (idle-bound @#'http/lookup-options 300)]
-        (let [data (problem-of #(http/get-text (str a "/v") {}))]
-          (is (= :network (:breto/problem data)))
-          (is (= "idle-timeout" (:exception data)))
-          (is (= 300 (:limit data))))))))
+  (let [t (answering {:headers {"content-length" "10"} :body (fake/partial-body "ab" ::bhttp/idle-timeout)})
+        data (problem-of #(http/get-text document-url {} {:transport t}))]
+    (is (= :network (:breto/problem data)))
+    (is (= "idle-timeout" (:exception data)))
+    (is (= 30000 (:limit data)) "breto's own idle bound")))
+
+(deftest a-lookup-whose-server-sends-no-headers-is-refused-as-stalled
+  (let [data (problem-of #(http/get-text document-url {} {:transport (answering (fake/timed-out))}))]
+    (is (= "idle-timeout" (:exception data)))
+    (is (= 30000 (:limit data)))))
 
 (deftest a-lookup-trickling-under-the-idle-bound-arrives-whole
-  (with-trickling-server 8 100
-    (fn [a]
-      (with-redefs [http/lookup-options (idle-bound @#'http/lookup-options 400)]
-        (is (= "aaaaaaaa" (http/get-text (str a "/v") {})))))))
+  (is (= "aaaaaaaa" (http/get-text document-url {} (idle-bound (answering {:body (trickling-body 8 100)}) 400)))))
 
 (deftest a-deadline-shorter-than-the-idle-bound-still-names-the-deadline
-  (let [dest (target-holding "earlier")]
-    (with-stalling-server "ab"
-      (fn [a]
-        (with-redefs [http/download-options (assoc @#'http/download-options :timeout-ms 500 :idle-timeout-ms 5000)]
-          (is (= "timeout" (:exception (problem-of #(http/download! (str a "/asset") dest))))))))))
+  (let [dest (target-holding "earlier")
+        t (answering {:headers {"content-length" "10"} :body (fake/stalled-body "ab")})]
+    (is (= "timeout" (:exception (problem-of #(http/download! asset-url dest nil
+                                                              {:transport t :timeout-ms 500 :idle-timeout-ms 5000})))))))
 
 (deftest stalls-are-explained
   (is (= "The server sent nothing for 60 s after 5 bytes, so breto gave up on the stalled connection."
@@ -539,7 +563,28 @@
     (fn [a]
       (let [dest (target-holding "earlier")]
         (doseq [path ["/br" "/gz"]]
-          (is (= "content-encoding" (:exception (problem-of #(http/download! (str a path) dest)))) path))))))
+          (is (= "bad-encoding" (:exception (problem-of #(http/download! (str a path) dest)))) path)
+          (is (= "earlier" (slurp dest)) path))))))
+
+(deftest gzipped-downloads-are-held-to-the-limit-once-decoded
+  (let [dest (target-holding "earlier")
+        t (answering {:headers {"content-encoding" "gzip"} :body (gzipped-zeros 5000)})
+        data (problem-of #(http/download! asset-url dest nil {:transport t :max-bytes 4096}))]
+    (is (= "too-large" (:exception data)))
+    (is (= "earlier" (slurp dest)))))
+
+(deftest the-client-answers-from-the-transport-it-is-given
+  (let [dest (target-holding "earlier")
+        t (fake/transport [[[:get document-url] {:body "1.2.3"}]
+                           [[:head asset-url] {:status 200}]
+                           [[:get asset-url] {:body "asset"}]])
+        {:keys [get-text exists? download!]} (http/client {:transport t})]
+    (is (= "1.2.3" (get-text document-url {})))
+    (is (true? (exists? asset-url)))
+    (download! asset-url dest)
+    (is (= "asset" (slurp dest)))
+    (is (= [[:get document-url] [:head asset-url] [:get asset-url]]
+           (map (juxt :method :url) (fake/calls t))))))
 
 (deftest deflated-downloads-arrive-decoded
   (let [plain (.getBytes (apply str (repeat 3000 "b")))
