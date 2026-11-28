@@ -3,10 +3,14 @@
 
 (ns breto.progress-test
   (:require [breto.progress :as progress]
+            [briko.terminal.fake :as fake]
+            [briko.text :as text]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]))
 
-(defn- replay [& events]
+(defn- replay
+  "The progress state after `events`."
+  [& events]
   (reduce progress/step {} events))
 
 (deftest bars-fill-in-eighths-and-keep-their-width
@@ -71,8 +75,40 @@
   (is (str/includes? (progress/status-line {:index 2 :total 3 :package "p" :counts {:checked 1 :failed 1}} false)
                      "✓1 ✗1")))
 
-(deftest the-terminal-width-is-a-positive-number-of-columns
-  (is (pos-int? (#'progress/columns))))
+(defn- drawn
+  "What a terminal reporter on `terminal` writes for a package that starts
+  and one that fails."
+  [terminal]
+  (let [out (java.io.StringWriter.)
+        report (progress/terminal-reporter out {:terminal terminal})]
+    (run! report [{:type :start :index 1 :total 1 :package (apply str (repeat 100 "p"))}
+                  {:type :finish :status :failed :package "p" :summary "broken"}])
+    (str out)))
 
-(deftest whether-stderr-is-a-terminal-is-a-boolean
-  (is (boolean? (progress/terminal?))))
+(defn- lines
+  "The lines a reporter drew, each without the escape that clears it."
+  [written]
+  (map #(str/replace % "\u001b[K" "") (remove str/blank? (str/split written #"[\r\n]"))))
+
+(deftest the-status-line-stays-a-column-short-of-the-terminal
+  (doseq [[what terminal width] [["the terminal's size" (fake/terminal {:tty {:stderr true} :size [24 60]}) 60]
+                                 ["COLUMNS" (fake/terminal {:tty {:stderr true} :size [24 60] :env {"COLUMNS" "40"}}) 40]]]
+    (let [status-lines (filter #(str/starts-with? % "▕") (lines (drawn terminal)))]
+      (is (= 2 (count status-lines)) what)
+      (is (every? #(= (dec width) (text/columns %)) status-lines) what))))
+
+(deftest colour-follows-the-terminal-and-its-variables
+  (let [colored? #(str/includes? (drawn %) "\u001b[31m")]
+    (is (colored? (fake/terminal {:tty {:stderr true}})))
+    (is (not (colored? (fake/terminal {:tty {:stderr true} :env {"NO_COLOR" "1"}}))))
+    (is (not (colored? (fake/terminal {:tty {:stderr true} :env {"TERM" "dumb"}}))))
+    (is (colored? (fake/terminal {:tty {:stderr false} :env {"FORCE_COLOR" "1"}})))))
+
+(deftest only-a-terminal-gets-the-redrawn-line
+  (let [written (fn [terminal]
+                  (let [out (java.io.StringWriter.)]
+                    (binding [*err* out]
+                      ((progress/reporter {:terminal terminal}) {:type :start :index 1 :total 1 :package "p"}))
+                    (str out)))]
+    (is (str/starts-with? (written (fake/terminal {:tty {:stderr true}})) "\r"))
+    (is (= "[1/1] p\n" (written (fake/terminal {:tty {:stderr false}}))))))
