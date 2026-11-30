@@ -10,7 +10,6 @@
   left alone. A command with :limits runs in a systemd scope of its own that
   caps its CPU, memory and IO."
   (:require [babashka.fs :as fs]
-            [babashka.process :as process]
             [breto.platform :as platform]
             [breto.shell :as shell]
             [briko.paths :as paths]
@@ -125,12 +124,25 @@
 (defn exec!
   "Runs `command` in the terminal and returns its exit code; with `limits`, in
   a capped systemd scope, reporting a process the kernel stopped for running
-  out of memory."
-  [{:keys [command env dir name limits]}]
+  out of memory. It runs through briko.process with the terminal's stdin,
+  stdout and stderr and without a deadline. It is not stopped when breto's
+  JVM shuts down: a Ctrl-C reaches it from the terminal, and it decides
+  itself how to end, as a server shutting down gracefully does. A program
+  that cannot start throws an IOException. `runner` launches it, nil for
+  the local one, so tests hand in briko.process.fake."
+  [{:keys [command env dir name limits runner]}]
   (let [command (on-path command (get env "PATH"))
         unit (when limits (scope-name name))
-        code (:exit @(apply process/process {:inherit true :extra-env env :dir (str dir)}
-                            (if limits (limited command unit limits) command)))]
+        {:keys [exit launched? err]} (bprocess/run (mapv str (if limits (limited command unit limits) command))
+                                                   {:in :inherit :out :inherit :err :inherit
+                                                    :extra-env (into {} (map (fn [[k v]] [(str k) (str v)])) env)
+                                                    :dir (str dir)
+                                                    :timeout-ms :none
+                                                    :stop-on-exit? false
+                                                    :runner runner})
+        _ (when-not launched?
+            (throw (java.io.IOException. (str/trim (str err)))))
+        code exit]
     (when (and limits (= "oom-kill" (scope-result unit)))
       (binding [*out* *err*] (println (oom-message name limits))))
     code))
