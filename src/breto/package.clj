@@ -10,7 +10,7 @@
             [breto.npm :as npm]
             [breto.platform :as platform]
             [breto.template :as template]
-            [breto.version :as version]
+            [briko.version :as version]
             [clojure.string :as str]))
 
 (def ^:private archive-suffixes
@@ -470,7 +470,7 @@
       (let [entry (get platforms platform)
             over (dissoc entry :history)
             layered (concat (map #(vector :base %) history) (map #(vector :platform %) (:history entry)))
-            entries (sort-by (comp :before second) #(version/compare-versions %2 %1) layered)
+            entries (sort-by (comp :before second) #(version/compare %2 %1) layered)
             steps (rest (reductions (fn [[b p] [layer e]]
                                       (if (= :base layer) [(merge b (dissoc e :before)) p] [b (merge p (dissoc e :before))]))
                                     [base over] entries))]

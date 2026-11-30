@@ -6,7 +6,6 @@
             [breto.support :as s]
             [breto.source :as source]
             [breto.template :as template]
-            [breto.version :as version]
             [clojure.test :refer [deftest is testing]]))
 
 (deftest render-replaces-placeholders
@@ -18,6 +17,12 @@
 
 (deftest render-keeps-replacement-text-literal
   (is (= "a$1b" (template/render "a{tag}b" {:tag "$1"}))))
+
+(deftest render-fills-in-one-pass
+  (is (= "{version}-1" (template/render "{tag}-{version}" {:tag "{version}" :version "1"}))))
+
+(deftest render-keeps-braces-that-name-no-lowercase-key
+  (is (= "sh ${HOME} {Foo} {a_b} {x1} 1" (template/render "sh ${HOME} {Foo} {a_b} {x1} {version}" {:version "1"}))))
 
 (deftest archive-type-by-suffix
   (is (= :tar (package/archive-type "eza.tar.gz")))
@@ -111,23 +116,6 @@
          (package/bin-paths {:name "ansible-wrapper" :layout :binary}
                             {:bins {"ansible" "ansible-wrapper" "ansible-wrapper" "ansible-wrapper"}}))))
 
-(deftest versions-compare-numerically
-  (is (version/older? "1.9" "1.10"))
-  (is (version/older? "2025.12" "2026.9"))
-  (is (version/older? "0.0.12" "0.0.13"))
-  (is (version/older? "1.0" "1.0.1"))
-  (is (zero? (version/compare-versions "1.2.0" "1.2.0"))))
-
-(deftest next-versions-cover-the-given-one
-  (is (= "1.2.4" (version/next-version "1.2.3")))
-  (is (= "0.10" (version/next-version "0.9")))
-  (is (= "2026.10.19" (version/next-version "2026.10.18")))
-  (is (= "1.0.0-rc.2" (version/next-version "1.0.0-rc.1")))
-  (is (= "v013" (version/next-version "v012")))
-  (is (= "v100" (version/next-version "v099")))
-  (is (= "nightly.1" (version/next-version "nightly")))
-  (is (version/older? "v012" (version/next-version "v012"))))
-
 (deftest matcher-captures-the-version
   (let [m (re-matcher (template/matcher "ble-{name}-{version}.tar.xz" {:name "nightly"})
                       "ble-nightly-20261027+c70c0e4.tar.xz")]
@@ -195,18 +183,6 @@
                           (s/normalize {:name "t" :source {:github "a/t"} :asset "t" :bins bins}))
         (pr-str bins)))
   (is (s/normalize {:name "t" :source {:github "a/t"} :asset "t.tar.gz" :bins {"t" "t-1.0/bin/t"}})))
-
-(deftest pre-releases-precede-their-release
-  (is (version/older? "1.0.0-rc1" "1.0.0"))
-  (is (version/older? "2.0.0-beta.2" "2.0.0"))
-  (is (version/older? "1.0.0" "1.0.1-rc1"))
-  (is (version/older? "1.0.0-rc1" "1.0.0-rc2"))
-  (is (version/older? "1.1.1" "1.1.1a"))
-  (is (version/older? "1.0" "1.0.1")))
-
-(deftest version-words-compare-without-case
-  (is (version/older? "1.0.0-beta1" "1.0.0-RC1"))
-  (is (version/older? "1.0.0-Beta1" "1.0.0-rc1")))
 
 (deftest a-var-pattern-whose-group-is-empty-is-reported
   (let [pkg (s/normalize {:name "x" :source {:github "a/x"} :asset "x-{major}"

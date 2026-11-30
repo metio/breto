@@ -11,7 +11,7 @@
             [breto.package :as package]
             [breto.platform :as platform]
             [breto.template :as template]
-            [breto.version :as version]
+            [briko.version :as version]
             [clojure.string :as str])
   (:import (java.net URLEncoder)))
 
@@ -29,12 +29,17 @@
   "The release `tag` names for `pkg`, or nil when it names none. A tag counts
   when it starts with the :tag-prefix of the definition that applies to the
   version after it, so a :history entry keeps the prefix of older releases
-  and a repository releasing several components yields only this one."
+  and a repository releasing several components yields only this one. A
+  version longer than briko.version orders names no release: a forge lists
+  whatever tags its repository holds, and one such tag must not stop the
+  others from being compared."
   [pkg tag]
   (some (fn [prefix]
           (when (str/starts-with? tag prefix)
             (let [version (subs tag (count prefix))]
-              (when (and (seq version) (= prefix (:tag-prefix (package/at pkg version))))
+              (when (and (seq version)
+                         (<= (count version) (long (:max-chars version/defaults)))
+                         (= prefix (:tag-prefix (package/at pkg version))))
                 {:tag tag :version version}))))
         (sort-by (comp - count) (distinct (cons (:tag-prefix pkg) (map (comp :tag-prefix :package) (:history pkg)))))))
 
@@ -113,7 +118,7 @@
   (->> (release-tags pkg io)
        (keep #(release-of pkg %))
        (remove (comp excluded :version))
-       (sort #(version/compare-versions (:version %2) (:version %1)))
+       (sort #(version/compare (:version %2) (:version %1)))
        first))
 
 (defn- listed-latest

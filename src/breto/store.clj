@@ -7,9 +7,9 @@
             [breto.sealed :as sealed]
             [breto.share :as share]
             [clojure.edn :as edn]
-            [breto.version :as version]
             [briko.fs :as bfs]
             [briko.paths :as paths]
+            [briko.version :as version]
             [clojure.string :as str]))
 
 (def ^:private current-link "current")
@@ -157,7 +157,7 @@
   [versions active]
   (->> versions
        (filter #(version/older? % active))
-       (sort version/compare-versions)
+       (sort version/compare)
        last))
 
 (defn gc-candidates

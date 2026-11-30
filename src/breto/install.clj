@@ -2,7 +2,8 @@
 ;; SPDX-License-Identifier: 0BSD
 
 (ns breto.install
-  (:require [babashka.fs :as fs]
+  (:require [briko.version :as version]
+            [babashka.fs :as fs]
             [breto.archive :as archive]
             [breto.cargo :as cargo]
             [breto.checksum :as checksum]
@@ -20,7 +21,6 @@
             [breto.signature :as signature]
             [breto.source :as source]
             [breto.store :as store]
-            [breto.version :as version]
             [clojure.string :as str]))
 
 (defn- kept-resolution
@@ -488,7 +488,7 @@
                              (map :version)
                              (remove #(package/revocation pkg %))
                              (filter #(bin-targets config pkg %))
-                             (sort version/compare-versions)
+                             (sort version/compare)
                              last)]
         (if replacement
           (use! config pkg replacement)

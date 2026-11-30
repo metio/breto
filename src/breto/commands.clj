@@ -26,16 +26,16 @@
             [breto.run :as run]
             [breto.sealed :as sealed]
             [breto.search :as search]
-            [breto.shell :as shell]
             [breto.signature :as signature]
             [breto.smoke :as smoke]
             [breto.source :as source]
             [breto.store :as store]
             [breto.template :as template]
             [breto.trust :as trust]
-            [breto.version :as version]
             [briko.paths :as paths]
+            [briko.shell :as shell]
             [briko.text :as text]
+            [briko.version :as version]
             [clojure.pprint :as pprint]
             [clojure.string :as str]))
 
@@ -544,6 +544,11 @@
       (when-not (str/blank? code) (println code))
       0)))
 
+(defn- quote-for
+  "`s` as one word for `shell`, :fish or any POSIX shell."
+  [shell s]
+  (if (= :fish shell) (shell/quote-fish (str s)) (shell/quote-sh (str s))))
+
 (defn- entered-env
   "What `env` prints for a project the user allowed."
   [{:keys [config opts] :as ctx}]
@@ -557,7 +562,7 @@
             (binding [*out* *err*] (run! println (run/menu proj))))
           (println (str (env/exports shell (path-for ctx bin) dir bin (conj files (str (env/selection-path config dir))) vars)
                         (when (and on-enter (not= :github shell))
-                          (str "\n" "breto run --dir " (shell/quote-for shell dir) " " (shell/quote-for shell on-enter)
+                          (str "\n" "breto run --dir " (quote-for shell dir) " " (quote-for shell on-enter)
                                (when (= :fish shell) ";")))))
           0))))
 

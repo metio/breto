@@ -9,7 +9,7 @@
   while working on it."
   (:require [babashka.fs :as fs]
             [breto.project :as project]
-            [breto.shell :as shell]
+            [briko.shell :as shell]
             [breto.store :as store]
             [briko.digest :as bdigest]
             [briko.fs :as bfs]
@@ -218,21 +218,21 @@
        :fish (str restore-fish
                   (apply str (for [[k v] (sort vars)]
                                (str "set --query " k "; and set --global --export __breto_saved_" k " $" k ";\n"
-                                    "set --global --export " k " " (shell/fish-quote v) ";\n")))
-                  "set --global --export BRETO_ENV_VARS " (shell/fish-quote names) ";\n"
-                  "set --global --export PATH " (str/join " " (map shell/fish-quote (str/split path #":"))) ";\n"
-                  "set --global --export BRETO_PROJECT " (shell/fish-quote project-dir) ";\n"
-                  "set --global --export BRETO_ENV_BIN " (shell/fish-quote bin) ";\n"
-                  "set --global --export BRETO_ENV_FILES " (shell/fish-quote (str/join ":" files)) ";")
+                                    (shell/export-fish k (str v)) ";\n")))
+                  "set --global --export BRETO_ENV_VARS " (shell/quote-fish (str names)) ";\n"
+                  "set --global --export PATH " (str/join " " (map shell/quote-fish (str/split path #":"))) ";\n"
+                  "set --global --export BRETO_PROJECT " (shell/quote-fish (str project-dir)) ";\n"
+                  "set --global --export BRETO_ENV_BIN " (shell/quote-fish (str bin)) ";\n"
+                  "set --global --export BRETO_ENV_FILES " (shell/quote-fish (str/join ":" files)) ";")
        (str restore-sh
             (apply str (for [[k v] (sort vars)]
                          (str "if [ -n \"${" k "+x}\" ]; then export __breto_saved_" k "=\"$" k "\"; fi\n"
-                              "export " k "=" (shell/quote-arg v) "\n")))
-            "export BRETO_ENV_VARS=" (shell/quote-arg names) "\n"
-            "export PATH=" (shell/quote-arg path) "\n"
-            "export BRETO_PROJECT=" (shell/quote-arg project-dir) "\n"
-            "export BRETO_ENV_BIN=" (shell/quote-arg bin) "\n"
-            "export BRETO_ENV_FILES=" (shell/quote-arg (str/join ":" files)))))))
+                              (shell/export-sh k (str v)) "\n")))
+            "export BRETO_ENV_VARS=" (shell/quote-sh (str names)) "\n"
+            "export PATH=" (shell/quote-sh (str path)) "\n"
+            "export BRETO_PROJECT=" (shell/quote-sh (str project-dir)) "\n"
+            "export BRETO_ENV_BIN=" (shell/quote-sh (str bin)) "\n"
+            "export BRETO_ENV_FILES=" (shell/quote-sh (str/join ":" files)))))))
 
 (defn leaving
   "The shell code that leaves any project: the variables a project replaced
@@ -242,10 +242,10 @@
   (case shell
     :github ""
     :fish (str restore-fish
-               "set --global --export PATH " (str/join " " (map shell/fish-quote (str/split path #":"))) ";\n"
+               "set --global --export PATH " (str/join " " (map shell/quote-fish (str/split path #":"))) ";\n"
                "set --erase BRETO_ENV_VARS BRETO_PROJECT BRETO_ENV_BIN BRETO_ENV_FILES;")
     (str restore-sh
-         "export PATH=" (shell/quote-arg path) "\n"
+         "export PATH=" (shell/quote-sh (str path)) "\n"
          "unset BRETO_ENV_VARS BRETO_PROJECT BRETO_ENV_BIN BRETO_ENV_FILES")))
 
 (defn environments
