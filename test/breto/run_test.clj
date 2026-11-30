@@ -4,6 +4,7 @@
 (ns breto.run-test
   (:require [babashka.fs :as fs]
             [breto.run :as run]
+            [briko.process.fake :as fake]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 
@@ -69,6 +70,23 @@
             (is (not= 0 code))
             (is (str/includes? (str err) "the command hungry ran out of memory under its :limits of 32M"))))
         (finally (fs/delete-tree dir))))))
+
+(deftest exec-hands-the-program-the-terminal-without-a-deadline
+  (let [script (fake/runner [[(constantly true) {:exit 3}]])
+        code (run/exec! {:command ["/bin/true" "a b"] :env {"K" "v"} :dir "/tmp" :runner script})
+        [{:keys [argv opts]}] (fake/calls script)]
+    (is (= 3 code))
+    (is (= ["/bin/true" "a b"] argv))
+    (is (= {:in :inherit :out :inherit :err :inherit :timeout-ms :none :stop-on-exit? false :dir "/tmp"}
+           (select-keys opts [:in :out :err :timeout-ms :stop-on-exit? :dir])))
+    (is (= "v" (get-in opts [:extra-env "K"])))))
+
+(deftest exec-of-a-program-that-cannot-start-throws
+  (let [script (fake/runner [[(constantly true) (fake/not-launched)]])]
+    (is (thrown? java.io.IOException (run/exec! {:command ["/bin/true"] :env {} :dir "/tmp" :runner script})))))
+
+(deftest exec-runs-a-real-program-with-the-terminal
+  (is (= 4 (run/exec! {:command ["sh" "-c" "exit 4"] :env {} :dir (str (fs/temp-dir))}))))
 
 (deftest arguments-for-a-command-that-runs-nothing-are-refused
   (let [ran (atom [])
