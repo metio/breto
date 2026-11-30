@@ -12,11 +12,9 @@
   start with exit 127 and :launched? false; here that throws, as callers
   expect of a program that cannot run. Each function takes the
   `briko.process/Runner` that launches the program as :runner, nil for the
-  local one, so tests hand in briko.process.fake. Interactive programs run
-  through `pick` with babashka.process, since they need the terminal, which
-  briko.process cannot hand a program yet."
-  (:require [babashka.process :as process]
-            [briko.process :as bprocess]
+  local one, so tests hand in briko.process.fake. An interactive finder runs
+  through `pick`, with stderr inherited and no deadline."
+  (:require [briko.process :as bprocess]
             [clojure.string :as str]))
 
 (def command-timeout
@@ -87,11 +85,26 @@
       (select-keys result [:exit :out :err]))))
 
 (defn pick
-  "Runs the interactive `command` with `input` on its stdin and the terminal
-  for everything else, returning its exit code and what it printed."
-  [command input]
-  (select-keys @(apply process/process {:in input :out :string :err :inherit} (map str command))
-               [:exit :out]))
+  "Runs the interactive `command`, a fuzzy finder, with `input` on its stdin
+  and stderr left to the terminal, where the finder draws and reads keys,
+  returning its exit code and what it printed. It has no deadline, since the
+  operator takes the time they take, and an interrupted caller kills it.
+  `runner` launches it, nil for the local one."
+  ([command input] (pick command input nil))
+  ([command input runner]
+   (let [command (mapv str command)
+         {:keys [launched? out-truncated?] :as result}
+         (bprocess/run command {:in input :inherit-err? true :timeout-ms :none
+                                :max-out-bytes max-out-bytes :runner runner})]
+     (cond
+       (not launched?)
+       (throw (java.io.IOException. (str "cannot start " (first command))))
+
+       out-truncated?
+       (throw (ex-info (str (first command) " printed more than " max-out-bytes " bytes")
+                       {:breto/problem :output-too-large :program (first command)}))
+
+       :else (select-keys result [:exit :out])))))
 
 (defn ask
   "Prints `question` and reads one line of the answer, nil at the end of input."

@@ -133,3 +133,19 @@
           e (try (signature/verify! proc/run-command cosign sig "/tmp/file" "/tmp/bundle" {:signed "file"}) nil
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (= :signature-invalid (:breto/problem (ex-data e)))))))
+
+(deftest a-finder-reads-its-rows-on-stdin-and-answers-on-stdout
+  (is (= {:exit 0 :out "b\tsecond\n"}
+         (proc/pick ["sh" "-c" "tail -n 1"] "a\tfirst\nb\tsecond\n")))
+  (is (= 130 (:exit (proc/pick ["sh" "-c" "exit 130"] "a\n")))))
+
+(deftest a-finder-runs-without-a-deadline-and-with-stderr-on-the-terminal
+  (let [runner (fake/runner [[(constantly true) {:exit 0 :out "a\n"}]])]
+    (is (= {:exit 0 :out "a\n"} (proc/pick ["fzf" "--multi"] "a\n" runner)))
+    (let [[{:keys [opts]}] (fake/calls runner)]
+      (is (= :none (:timeout-ms opts)))
+      (is (true? (:inherit-err? opts)))
+      (is (= "a\n" (:in opts))))))
+
+(deftest a-finder-that-cannot-start-throws-an-io-exception
+  (is (thrown? java.io.IOException (proc/pick ["/nonexistent/breto-finder"] "a\n"))))
