@@ -11,7 +11,7 @@
   (:require [babashka.fs :as fs]
             [breto.env :as env]
             [breto.project :as project]
-            [breto.shell :as shell]
+            [briko.shell :as shell]
             [briko.digest :as bdigest]
             [briko.fs :as bfs]
             [clojure.string :as str]))
@@ -124,12 +124,12 @@
   neither -nt nor -ot holding means the same time. It can be true without a
   real change, never the reverse."
   [{:keys [present absent]} stamp]
-  (let [s (shell/quote-arg stamp)]
+  (let [s (shell/quote-sh (str stamp))]
     (str/join " || "
               (concat [(str "[ ! -f " s " ]")]
                       (mapcat (fn [path]
-                                (let [f (shell/quote-arg path)
-                                      m (shell/quote-arg (marker stamp path))]
+                                (let [f (shell/quote-sh (str path))
+                                      m (shell/quote-sh (str (marker stamp path)))]
                                   [(str "[ ! -f " f " ]") (str "[ " f " -nt " m " ]") (str "[ " f " -ot " m " ]")]))
                               present)
-                      (map #(str "[ -e " (shell/quote-arg %) " ]") absent)))))
+                      (map #(str "[ -e " (shell/quote-sh (str %)) " ]") absent)))))

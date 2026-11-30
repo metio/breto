@@ -5,9 +5,9 @@
   "Turns the data a failure carries into an explanation and what to do about
   it. Follow-up lookups come in as `probes`, so a diagnosis can be computed
   offline; a probe that fails is ignored rather than hiding the original error."
-  (:require [breto.github :as github]
+  (:require [briko.version :as version]
+            [breto.github :as github]
             [breto.package :as package]
-            [breto.version :as version]
             [clojure.string :as str])
   (:import (java.time Instant)))
 

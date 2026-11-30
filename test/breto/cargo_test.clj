@@ -2,14 +2,14 @@
 ;; SPDX-License-Identifier: 0BSD
 
 (ns breto.cargo-test
-  (:require [babashka.fs :as fs]
+  (:require [briko.version :as version]
+            [babashka.fs :as fs]
             [babashka.process :as process]
             [breto.cargo :as cargo]
             [breto.package :as package]
             [breto.source :as source]
             [breto.store :as store]
             [breto.support :as s :refer [path]]
-            [breto.version :as version]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))

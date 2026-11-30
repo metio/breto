@@ -11,7 +11,7 @@
   caps its CPU, memory and IO."
   (:require [babashka.fs :as fs]
             [breto.platform :as platform]
-            [breto.shell :as shell]
+            [briko.shell :as shell]
             [briko.paths :as paths]
             [briko.process :as bprocess]
             [clojure.string :as str]))
@@ -179,8 +179,8 @@
   through breto, so the command works like any other in the project's
   shell."
   [project-dir name]
-  (str "#!/bin/sh\nexec breto run --dir " (shell/quote-arg project-dir) " "
-       (shell/quote-arg name) " \"$@\"\n"))
+  (str "#!/bin/sh\nexec breto run --dir " (shell/quote-sh (str project-dir)) " "
+       (shell/quote-sh (str name)) " \"$@\"\n"))
 
 (defn program?
   "Whether `file` starts like something the system runs: a script or an ELF or
@@ -209,10 +209,10 @@
   [project-dir name target stale-test]
   (str "#!/bin/sh\n"
        "if [ -z \"${BRETO_LINKED-}\" ] && { " stale-test "; }; then\n"
-       "  exec breto exec --dir " (shell/quote-arg project-dir) " " (shell/quote-arg name) " \"$@\"\n"
+       "  exec breto exec --dir " (shell/quote-sh (str project-dir)) " " (shell/quote-sh (str name)) " \"$@\"\n"
        "fi\n"
        "unset BRETO_LINKED\n"
-       "exec " (shell/quote-arg target) " \"$@\"\n"))
+       "exec " (shell/quote-sh (str target)) " \"$@\"\n"))
 
 (defn menu
   "The lines naming the commands of `project`, with their descriptions."

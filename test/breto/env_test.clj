@@ -487,16 +487,15 @@
     (is (= (path "two") (str (fs/read-link (fs/path dir "a")))))
     (is (= #{"a" staged briko-staged} (set (map (comp str fs/file-name) (fs/list-dir dir)))))))
 
-(defn- fish-single-quoted
-  "The word fish reads from the single-quoted `s`: \\\\ and \\' are escapes
-  there, any other backslash stands for itself."
-  [s]
-  (when-let [[_ body] (re-matches #"(?s)'((?:[^'\\]|\\.)*)'" s)]
-    (str/replace body #"\\([\\'])" "$1")))
+(deftest a-variable-that-is-no-shell-name-is-refused
+  (doseq [shell [:sh :fish]
+          bad ["A B" "X;rm" "1X" ""]]
+    (let [exports #(env/exports shell "/p" "/d" "/b" [] {bad "v"})]
+      (is (= :briko.shell/invalid-name
+             (try (exports) :no-refusal (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))
+          (pr-str shell bad)))))
 
 (deftest fish-output-keeps-backslashes-and-quotes
-  (doseq [v ["C:\\" "a\\\\b" "it's" "\\'" "plain"]]
-    (is (= v (fish-single-quoted (breto.shell/fish-quote v))) v))
   (let [code (env/exports :fish "/p\\" "/d" "/b" [] {"X" "a\\"})]
     (is (str/includes? code "set --global --export X 'a\\\\';"))
     (is (str/includes? code "set --global --export PATH '/p\\\\';")))

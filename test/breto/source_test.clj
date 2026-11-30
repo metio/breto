@@ -111,6 +111,11 @@
   (is (= :tag-prefix
          (:breto/problem (problem #(source/newest (mono {}) (serving-releases "helm/v9.0.0" ["helm/v9.0.0"])))))))
 
+(deftest a-listed-tag-too-long-to-order-names-no-release
+  (let [long-tag (str "cli/v1." (str/join (repeat 300 "1")))]
+    (is (= {:tag "cli/v1.2.0" :version "1.2.0"}
+           (source/newest (mono {}) (serving-releases "helm/v9.0.0" ["helm/v9.0.0" long-tag "cli/v1.2.0"]))))))
+
 (deftest history-entries-scope-older-tag-prefixes
   (let [pkg (mono {:tag-prefix "release-" :history [{:before "2.0.0" :tag-prefix "v"}]})
         io (serving-releases "release-2.1.0" ["release-2.1.0" "release-2.0.0" "v1.9.0" "v2.5.0" "release-1.5.0"])]

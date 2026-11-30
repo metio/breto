@@ -13,7 +13,7 @@
   (:require [babashka.fs :as fs]
             [breto.project :as project]
             [breto.report :as report]
-            [breto.shell :as shell]
+            [briko.shell :as shell]
             [briko.text :as text]
             [briko.trust :as trust]))
 
@@ -73,7 +73,7 @@
   for one the user denied."
   [dir verdict]
   (let [shown (text/printable dir)
-        command (str "breto allow --dir " (shell/quote-for :sh shown))]
+        command (str "breto allow --dir " (shell/quote-sh (str shown)))]
     (case verdict
       :unknown (str "[breto] " shown " is not allowed; review its .breto.edn, then run: " command)
       :changed (str "[breto] " shown " changed since you last allowed or denied it; review it, then run: " command)
