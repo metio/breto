@@ -30,9 +30,13 @@
     (is (not (fs/exists? (path "escaped.txt"))))
     (is (str/includes? (:summary (diagnose/diagnose (ex-info "x" data) {})) "outside of its directory"))))
 
-(deftest escaping-entries-are-found-wherever-they-hide
-  (is (= ["a/../../x" "/etc/passwd"]
-         (archive/escaping-entries (zip! "e.zip" [["a/b" "1"] ["a/../../x" "2"] ["a/../c" "3"] ["/etc/passwd" "4"]])))))
+(deftest escaping-zip-entries-are-reported-wherever-they-hide
+  (doseq [[i name] (map-indexed vector ["a/../../x" "/etc/passwd" "a/../c"])]
+    (let [file (zip! (str i ".zip") [["a/b" "1"] [name "2"]])
+          data (try (archive/unpack! file :zip (str i ".zip") (path "work" (str i) "unpacked") 0) nil
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (is (= :unpack-failed (:breto/problem data)) name)
+      (is (= [name] (:escaping data)) name))))
 
 (deftest ordinary-zips-unpack-with-strip
   (let [file (zip! "ok.zip" [["tool-1.0/bin/tool" "t"] ["tool-1.0/README" "r"]])]
@@ -133,3 +137,30 @@
     (archive/unpack! file :zip "mac.zip" (path "out") 1)
     (is (= "binary" (slurp (path "out" "tool"))))
     (is (= ["share/x" "share/y" "tool"] (archive/listing (path "out") 10)))))
+
+(deftest a-zip-symbolic-link-fails-to-unpack
+  (let [file (zip! "link.zip" [["tool/link" "/etc/passwd"]])]
+    (patch! file central-header 5 (byte-array [3]))
+    (patch! file central-header 38 (int-le (bit-shift-left 0120777 16)))
+    (let [data (try (archive/unpack! file :zip "link.zip" (path "out") 1) nil
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (is (= :unpack-failed (:breto/problem data)))
+      (is (str/includes? (:stderr data) "symlink"))
+      (is (not (fs/exists? (path "out" "link")))))))
+
+(deftest a-zip-declaring-more-than-the-caps-fails-before-writing
+  (let [file (zip! "many.zip" (for [i (range 3)] [(str "f" i) "x"]))]
+    (with-redefs [archive/tar-limits (assoc archive/tar-limits :max-entries 2)]
+      (is (= :unpack-failed (:breto/problem (try (archive/unpack! file :zip "many.zip" (path "out") 0) nil
+                                                 (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
+    (is (empty? (fs/list-dir (path "out"))))))
+
+(deftest a-gzip-bomb-fails-without-leaving-a-file
+  (let [file (path "bomb.gz")]
+    (with-open [out (java.util.zip.GZIPOutputStream. (java.io.FileOutputStream. (str file)))]
+      (.write out (byte-array (* 8 1024 1024))))
+    (let [data (try (archive/unpack! file :gz "bomb.gz" (path "out") 0) nil
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (is (= :unpack-failed (:breto/problem data)))
+      (is (str/includes? (:stderr data) "100 times")))
+    (is (empty? (fs/list-dir (path "out"))))))
