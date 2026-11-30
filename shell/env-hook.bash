@@ -3,8 +3,11 @@
 
 # Runs breto env when the shell enters a directory with a .breto.edn or
 # .breto.local.edn above it, or one of them or a group file they name
-# changes. On entering, breto env --enter prints the project's commands and
-# runs its :on-enter command. When the shell leaves the
+# changes. breto env acts only on a project whose files the user allowed with
+# breto allow; for any other it prints one line saying so and exits 4, and the
+# hook leaves the project until a decision is recorded or a file changes. On
+# entering, breto env --enter prints the project's commands and runs its
+# :on-enter command. When the shell leaves the
 # project, it takes the project's bin directory off PATH and gives the
 # variables breto env set their earlier values back. Source it from an
 # interactive bash.
@@ -18,6 +21,7 @@
 # in a shared registry, changed since this shell last ran breto env.
 __breto_changed() {
     local file files
+    [ "${__breto_refused-}" = "$1" ] && [ "$(__breto_trust_dir)" -nt "$__breto_stamp" ] && return 0
     [ "$1/.breto.edn" -nt "$__breto_stamp" ] && return 0
     [ "$1/.breto.local.edn" -nt "$__breto_stamp" ] && return 0
     IFS=: read -r -a files <<< "${BRETO_ENV_FILES-}"
@@ -25,6 +29,15 @@ __breto_changed() {
         [ -n "$file" ] && [ "$file" -nt "$__breto_stamp" ] && return 0
     done
     return 1
+}
+
+# Where breto keeps the user's decisions about projects, which change when
+# breto allow or breto deny records one.
+__breto_trust_dir() {
+    case "${XDG_STATE_HOME-}" in
+        /*) printf '%s/breto/trust' "$XDG_STATE_HOME" ;;
+        *) printf '%s/.local/state/breto/trust' "$HOME" ;;
+    esac
 }
 
 # Takes the project's bin directory off PATH and gives the variables breto env
@@ -94,7 +107,9 @@ __breto_env() {
             fi
             touch "$__breto_stamp"
             enter=
-            [ "$dir" != "${__breto_project-}" ] && enter=--enter
+            if [ "$dir" != "${__breto_project-}" ] || [ "${__breto_refused-}" = "$dir" ]; then
+                enter=--enter
+            fi
             code=$(breto env --no-install $enter --dir "$dir" 2> "$__breto_stamp.err")
             status=$?
             if [ "$status" = 3 ]; then
@@ -104,7 +119,13 @@ __breto_env() {
             fi
             rm -f "$__breto_stamp.err"
             if [ "$status" = 0 ]; then
+                unset __breto_refused
                 eval "$code"
+            elif [ "$status" = 4 ]; then
+                # not allowed: whatever an earlier allowance set up goes, and
+                # a decision recorded later counts as a change
+                __breto_refused=$dir
+                __breto_leave
             elif [ "${BRETO_PROJECT-}" != "$dir" ]; then
                 __breto_leave
             fi
@@ -112,6 +133,7 @@ __breto_env() {
         fi
     elif [ -n "${__breto_project-}" ] || [ -n "${BRETO_ENV_BIN-}" ]; then
         __breto_leave
+        unset __breto_refused
     fi
 }
 

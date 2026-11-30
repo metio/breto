@@ -42,16 +42,30 @@
   "The nearest directory at `dir` or above it holding a project file, or nil.
   The current directory is named as the shell names it, by PWD when that is
   the same directory, so that a project reached through a symlink keeps the
-  name the env hook gives it."
+  name the env hook gives it. The search never climbs above the home
+  directory, and stops at a directory, reached through any links, that is
+  not the user's own or that others may write, so a project file planted in
+  /tmp or above a checkout cannot speak for a directory below it; see
+  briko.paths/find-up. A project file there that others may write, or
+  another user owns, is refused rather than read."
   ([dir] (find-dir dir (System/getenv) (System/getProperty "user.dir")))
   ([dir env cwd]
    (let [pwd (get env "PWD")
          start (if (and (= "." (str dir)) pwd (fs/absolute? pwd) (fs/exists? pwd) (fs/same-file? pwd cwd))
                  pwd
-                 (.resolve (fs/path cwd) (str dir)))]
-     (loop [dir (fs/normalize start)]
-       (when dir
-         (if (has-file? dir) (str dir) (recur (fs/parent dir))))))))
+                 (.resolve (fs/path cwd) (str dir)))
+         found (paths/find-up (str (fs/normalize start)) (paths/files-named file-names)
+                              {:getenv #(get env %)
+                               :getprop #(if (= "user.dir" %) (str cwd) (System/getProperty %))})]
+     (when-let [{:keys [file problem]} (first (:refused found))]
+       (throw (ex-info (str file " is " (case problem
+                                          :group-writable "writable by its group"
+                                          :world-writable "writable by everyone"
+                                          :foreign-owner "owned by another user"
+                                          (name problem))
+                            ", so breto does not read it")
+                       {:breto/problem :untrusted-project-file :file file :reason problem})))
+     (:dir found))))
 
 (defn- glob-dirs
   "The directories matching the glob `pattern`, an absolute path whose

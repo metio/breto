@@ -485,7 +485,8 @@
    :advice ["Fix the file: it holds a map with :packages [\"PKG\" \"PKG@VERSION\" \"@GROUP\"], :env {\"NAME\" \"value\"}, :commands {\"name\" {:run [...] :depends [...]}}, :profiles, :menu and :on-enter."]})
 
 (defmethod explain :no-project [{:keys [dir]} _]
-  {:summary (str "There is no .breto.edn or .breto.local.edn in " dir " or any directory above it.")
+  {:summary (str "There is no .breto.edn or .breto.local.edn in " dir " or above it, up to the home directory"
+                 " and through directories of your own that nobody else may write.")
    :facts []
    :advice ["Run the command in a project, or pass --dir with the project directory."
             "Create a .breto.edn there with {:packages [\"PKG@VERSION\"]} to start one, and a .breto.local.edn, ignored by git, for settings of this machine only."]})
@@ -496,6 +497,16 @@
               "The project defines no :commands.")
    :facts (cond-> [] (seq known) (conj (str "Its commands: " (str/join ", " known))))
    :advice ["Run breto run without a command to choose one, or add it to :commands of .breto.edn, .breto.local.edn or a group the project names."]})
+
+(defmethod explain :not-allowed [{:keys [dir]} _]
+  {:summary (str "The project files of " dir " are not allowed as they are now, so breto does not act on them.")
+   :facts []
+   :advice [(str "Review .breto.edn, .breto.local.edn and the group files of " dir ", then run breto allow --dir " dir ".")]})
+
+(defmethod explain :untrusted-project-file [{:keys [file reason]} _]
+  {:summary (str file " could be changed by somebody else (" (name reason) "), so breto does not read it.")
+   :facts []
+   :advice [(str "Make it and its directory yours and writable only by you, for example chmod go-w " file ".")]})
 
 (defmethod explain :env-missing [{:keys [missing project]} _]
   {:summary (str project " needs versions that are not installed: " (str/join ", " missing) ".")

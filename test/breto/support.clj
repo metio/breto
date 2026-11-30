@@ -104,7 +104,9 @@
 (defn breto!
   "Runs breto with `args` against the test registry, store and bin directory,
   `config` merged into the configuration and `overrides` into the context.
-  Returns the exit code, printed output and progress events."
+  env and exec run on a project the user allowed first with breto allow,
+  unless `overrides` holds ::no-allow. Returns the exit code, printed output
+  and progress events."
   ([config args] (breto! config args {}))
   ([config args overrides]
    (spit (path "config.edn") (pr-str (merge {:store (path "store") :bin-dir (path "bin")
@@ -113,6 +115,14 @@
                                              :completion-dirs {:bash (path "completions" "bash") :zsh (path "completions" "zsh")
                                                                :fish (path "completions" "fish")}}
                                             config)))
+   (when (and (#{"env" "exec"} (first args)) (not (::no-allow overrides)))
+     ;; the user allows the project, as they would before entering it; a
+     ;; test of the allowance itself passes ::no-allow
+     (when-let [dir (second (drop-while #(not= "--dir" %) args))]
+       (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
+         (try (main/run ["--config" (path "config.edn") "allow" "--dir" dir]
+                        (merge {:io (fake-io {} {} (atom []))} (dissoc overrides ::no-allow)))
+              (catch Exception _ nil)))))
    (let [out (java.io.StringWriter.)
          events (atom [])
          slept (atom 0)
@@ -121,5 +131,5 @@
                           (merge {:io (fake-io {} {} (atom []))
                                   :reporter (fn [_] #(swap! events conj %))
                                   :sleep-second! #(swap! slept inc)}
-                                 overrides)))]
+                                 (dissoc overrides ::no-allow))))]
      {:code code :out (str out) :events @events :slept @slept})))

@@ -146,7 +146,7 @@
   (and (map? env)
        (every? (fn [[k v]]
                  (and (string? k) (re-matches #"[A-Za-z_][A-Za-z0-9_]*" k)
-                      (not= "PATH" k) (not (str/starts-with? k "BRETO_"))
+                      (not (command/refused-env-name? k))
                       (string? v)))
                env)))
 
@@ -268,7 +268,7 @@
     (conj ":vars maps placeholder keywords other than :name, :tag, :version, :repo, :asset, :install-dir, :install-dirs, :home and :homes to {:match REGEX} or {:replace [FROM TO]}, applied to the version, or {:text URL :match REGEX}, matched in a document, or {:json URL :path [path]}, the value at a path in a JSON or YAML document")
 
     (not (env-valid? (:env pkg {})))
-    (conj ":env maps environment variable names other than PATH and BRETO_* to template strings")
+    (conj ":env maps environment variable names to template strings, other than PATH, BRETO_* and the names breto.command/refused-env-names lists")
 
     (not (map? (:commands pkg {})))
     (conj ":commands maps names to commands")

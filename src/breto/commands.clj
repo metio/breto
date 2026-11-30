@@ -32,8 +32,10 @@
             [breto.source :as source]
             [breto.store :as store]
             [breto.template :as template]
+            [breto.trust :as trust]
             [breto.version :as version]
             [briko.paths :as paths]
+            [briko.text :as text]
             [clojure.pprint :as pprint]
             [clojure.string :as str]))
 
@@ -499,6 +501,14 @@
       "project" (env/only-path config [bin] path)
       "declared" (env/only-path config [bin (env/declared-bin! config (declared-links ctx))] path))))
 
+(declare entered-env)
+
+(defn- trust-store
+  "The store of the user's decisions about projects: :trust of the
+  context, which tests replace, else the one in breto's state directory."
+  [ctx]
+  (or (:trust ctx) (trust/store)))
+
 (defn env
   "Links the versions the nearest project files list into the project's bin
   directory, with wrappers for the project's commands, installing those that
@@ -510,18 +520,34 @@
   needs the store lock, so linking installed versions never waits for
   another run. Outside a project it installs nothing and prints the code
   that leaves the project a shell entered before. --only project and --only
-  declared narrow PATH to what breto links; see `path-for`."
+  declared narrow PATH to what breto links; see `path-for`. A project whose
+  files the user has not allowed with `allow` as they are now is left alone:
+  one line on stderr says how to allow it, or nothing when the user denied
+  it, and the code is :breto/not-allowed. --shell github, which a workflow
+  runs on its own checkout, needs no allowance."
   [{:keys [config opts] :as ctx} _]
   (when-not (contains? #{nil "project" "declared"} (:only opts))
     (throw (ex-info (str "--only is project or declared, not " (:only opts)) {:breto/problem :usage})))
   (when (and (:only opts) (= "github" (:shell opts)))
     (throw (ex-info "--only sets PATH, which --shell github leaves to $GITHUB_PATH" {:breto/problem :usage})))
-  (if-not (project/find-dir (or (:dir opts) "."))
+  (if-let [dir (project/find-dir (or (:dir opts) "."))]
+    ;; --shell github writes $GITHUB_ENV for a workflow, which builds and runs
+    ;; the checkout it sets up anyway, so the checkout needs no allowance
+    (let [verdict (if (= "github" (:shell opts)) :allowed (trust/status (trust-store ctx) (:groups ctx) dir))]
+      (if (not= :allowed verdict)
+        (do (when-let [line (trust/refusal dir verdict)]
+              (binding [*out* *err*] (println line)))
+            :breto/not-allowed)
+        (entered-env ctx)))
     (let [shell (case (:shell opts) "fish" :fish "github" :github :sh)
           code (env/leaving shell (path-for ctx nil))]
       (when-not (str/blank? code) (println code))
-      0)
-    (let [{:keys [code dir files bin vars] :as proj} (prepared-project! ctx "env")]
+      0)))
+
+(defn- entered-env
+  "What `env` prints for a project the user allowed."
+  [{:keys [config opts] :as ctx}]
+  (let [{:keys [code dir files bin vars] :as proj} (prepared-project! ctx "env")]
       (if (pos? code)
         code
         (let [shell (case (:shell opts) "fish" :fish "github" :github :sh)
@@ -533,7 +559,7 @@
                         (when (and on-enter (not= :github shell))
                           (str "\n" "breto run --dir " (shell/quote-for shell dir) " " (shell/quote-for shell on-enter)
                                (when (= :fish shell) ";")))))
-          0)))))
+          0))))
 
 (defn- choose-command
   "The project command chosen in the fuzzy finder, else through a numbered
@@ -723,6 +749,9 @@
         code (cond
                (nil? dir) 0
                (and (not revoked?) (inputs/fresh? config dir current)) (do (inputs/touch! config dir current) 0)
+               (not (= :allowed (trust/status (trust-store ctx) groups dir)))
+               (throw (ex-info (str "the project files of " dir " changed and are not allowed")
+                               {:breto/problem :not-allowed :dir dir}))
                :else (:code (prepared-project! ctx "exec")))]
     (cond
       (nil? dir)
@@ -1233,3 +1262,30 @@
                 (println (str "[OK] wrote " path " with " (count specs) " versions"
                               (when (< 1 (count platforms)) (str " for " (str/join ", " platforms)))))
                 0))))
+
+(defn- decide!
+  "Records the user's decision `decide` about the project at or above --dir
+  and prints what it covers."
+  [{:keys [groups opts] :as ctx} decide verb]
+  (let [start (or (:dir opts) ".")
+        dir (or (project/find-dir start)
+                (throw (ex-info (str "no " project/file-name " or " project/local-file-name " in "
+                                     (fs/absolutize start) " or above it")
+                                {:breto/problem :no-project :dir (str (fs/absolutize start))})))
+        covered (decide (trust-store ctx) groups dir)
+        present (filter fs/exists? covered)]
+    (println (str verb " " (text/printable dir) ": " (str/join ", " (map (comp text/printable str) present))))
+    0))
+
+(defn allow
+  "Allows the project at or above --dir with the content its files hold now,
+  so breto env and the shell hook act on it until one of them changes."
+  [ctx _]
+  (decide! ctx trust/allow! "allowed"))
+
+(defn deny
+  "Denies the project at or above --dir with the content its files hold now,
+  so breto env and the shell hook leave it alone without asking until one of
+  them changes."
+  [ctx _]
+  (decide! ctx trust/deny! "denied"))

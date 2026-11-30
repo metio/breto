@@ -129,14 +129,18 @@
 
 (defn- normalize
   "`text` with the paths and names that differ from run to run replaced: the
-  test root, the platform, the env directory, the stamp's markers, process
-  ids and times."
+  test root, the platform, the env directory, the stamp's markers, the name
+  and fingerprint of a trust decision, process ids and times."
   [text env-name]
   (cond-> (-> text
               (str/replace (str s/*root*) "<root>")
               (str/replace (platform/detect) "<platform>")
               (str/replace #"\"\d{4}-\d\d-\d\dT[^\"]+\"" "\"<time>\"")
-              (str/replace #"stamp\.d/[0-9a-f]{16}" "stamp.d/<marker>"))
+              (str/replace #"stamp\.d/[0-9a-f]{16}" "stamp.d/<marker>")
+              ;; a trust decision is named and fingerprinted by the real
+              ;; path of the project, which lies below the test root
+              (str/replace #"trust/[0-9a-f]{64}\.edn" "trust/<subject>.edn")
+              (str/replace #":fingerprint \"[0-9a-f]{64}\"" ":fingerprint \"<fingerprint>\""))
     env-name (str/replace env-name "<env>")))
 
 (defn- tree

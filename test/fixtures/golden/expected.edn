@@ -458,6 +458,11 @@
    [:file
     "{\"install\" {:command \"install\", :results [{:package \"alpha\", :version \"1.0.0\", :status :installed, :unverified true}], :finished \"<time>\"}}"
     false],
+   "state/breto/trust" [:dir],
+   "state/breto/trust/<subject>.edn"
+   [:file
+    "{:path \"<root>/app/.breto.edn\", :verdict :allow, :fingerprint \"<fingerprint>\"}"
+    false],
    "store" [:dir],
    "store/.lock" [:file "" false],
    "store/.lock-holder" [:file "<pid>" false],

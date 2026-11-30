@@ -73,6 +73,12 @@ Commands:
                             missing version;
                             --no-wait fails instead of waiting when it must install while
                             another run changes the store
+                            a project acts only once its files are allowed: until then env
+                            prints how to allow them and exits with code 4
+  allow [--dir DIR]         allow the project's .breto.edn, .breto.local.edn and group files
+                            with the content they hold now, so env and the hook act on it
+  deny [--dir DIR]          deny them as they are now, so the hook leaves the project alone
+                            without asking until they change
   info PKG                  the resolved package definition
   report [COMMAND...]       the reports of the last run of each command;
                             --brief prints the latest in a few lines, for notifications
@@ -104,6 +110,8 @@ Every failure is explained with what to do; --debug adds each request and stack 
    "doctor" commands/doctor
    "search" commands/search
    "env" commands/env
+   "allow" commands/allow
+   "deny" commands/deny
    "run" commands/run-command
    "profile" commands/select-profile
    "exec" commands/exec-tool
@@ -372,10 +380,11 @@ Every failure is explained with what to do; --debug adds each request and stack 
 (defn exit-code
   "The process exit code for the `code` `run` returned for `command`: run and
   exec pass on the code of the program they ran, as a wrapper script relies
-  on, every other command exits 1 on failure, and 3 means an environment is
-  missing."
+  on, every other command exits 1 on failure, 3 means an environment is
+  missing and 4 that the user has not allowed the project's files."
   [command code]
   (cond (= ::missing code) 3
+        (= :breto/not-allowed code) 4
         (and (#{"run" "exec"} command) (integer? code) (<= 1 code 255)) code
         (and (integer? code) (pos? code)) 1
         :else 0))
