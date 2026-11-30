@@ -39,12 +39,27 @@
   largest member 260979784 bytes. Go 1.27.4 had the most members, 17374.
   Each limit leaves a wide margin above those: headers count pax and long
   name records too, so a Go archive can take twice its member count.
-  No ratio is set, so briko.zip and briko.compress keep theirs: an entry
-  or file above 1 MiB may decode to at most 100 times its compressed
-  size, where binaries and text stay below 10."
+  No ratio is set, so briko.tar and briko.compress keep theirs: a single
+  gzip-compressed file above 1 MiB may decode to at most 100 times its
+  size, where binaries and text stay below 10. Zip archives take
+  `zip-limits`. Symbolic links unpack in tar and zip alike when their
+  target stays inside the tree, briko's default for both."
   {:max-entries 200000
    :max-bytes (* 16 1024 1024 1024)
    :max-entry-bytes (* 4 1024 1024 1024)})
+
+(def zip-limits
+  "The options a zip archive unpacks with: `tar-limits`, macOS resource
+  forks under __MACOSX/ left out, and a ratio cap of 1000 in place of
+  briko.zip's 100. Release zips hold text that compresses far better than
+  binaries: the largest ratio among the zip assets of metio/packages on
+  2026-11-30 was 768, a YAML file of scan4all, and rovr's shared library
+  reached 231; 1000 leaves 30 percent above that. Deflate tops out near
+  1032, reached by long runs of one byte, so the cap refuses little but
+  such filler; the absolute caps of `tar-limits` are the real bound,
+  checked from the central directory before any data is read, and
+  briko.zip decodes no entry past the size it declares."
+  (assoc tar-limits :max-ratio 1000 :skip-prefixes ["__MACOSX/"]))
 
 (defn- decompress!
   "Decompresses the single compressed `file` to `target`: gzip in process
@@ -111,10 +126,10 @@
 (defn- unpack-zip!
   "Unpacks the zip archive `file` into the directory `dest`, dropping
   `strip` leading components of every entry, through briko.zip within
-  `tar-limits`. macOS resource forks under __MACOSX/ are left out."
+  `zip-limits`."
   [file dest strip]
   (try
-    (bzip/unpack! file dest (assoc tar-limits :strip strip :skip-prefixes ["__MACOSX/"]))
+    (bzip/unpack! file dest (assoc zip-limits :strip strip))
     (catch clojure.lang.ExceptionInfo e
       (throw (if (or (bzip/refusal? e) (bfs/refusal? e))
                (unpack-problem file e)
