@@ -14,8 +14,7 @@
             [breto.shell :as shell]
             [briko.digest :as bdigest]
             [briko.fs :as bfs]
-            [clojure.string :as str])
-  (:import (java.security MessageDigest)))
+            [clojure.string :as str]))
 
 (defn of-project
   "{:present :absent} of `proj`: the files that exist, and the project files
@@ -25,17 +24,29 @@
     {:present (vec (distinct (concat (filter fs/regular-file? candidates) files)))
      :absent (vec (remove fs/regular-file? candidates))}))
 
+(defn- part
+  "The framed parts that stand for `path`: a tag, the path and, for a file
+  that exists, its contents streamed from disk. Every part carries its length,
+  so no path or contents can pass for another split of the same bytes."
+  [path]
+  (let [p (str path)]
+    (if (fs/regular-file? p)
+      ["present" p {:file p}]
+      ["absent" p])))
+
 (defn digest
-  "A hash of the paths of `inputs` and the contents of those present. A present
-  file that went missing counts as absent, so the digest then differs."
+  "A hash of the paths of `inputs` and the contents of those present, or nil
+  when a file changed under the hash: it went missing, could not be read or
+  changed its size between the check and the read. A present file that went
+  missing before the check counts as absent, so the digest then differs. A
+  nil digest matches no stamp, so the project reads as stale and links again."
   [{:keys [present absent]}]
-  (let [md (MessageDigest/getInstance "SHA-256")
-        add! (fn [^String s] (.update md (.getBytes s "UTF-8")) (.update md (byte 0)))]
-    (doseq [path (concat present absent)]
-      (if (fs/regular-file? path)
-        (do (add! "present") (add! path) (.update md ^bytes (fs/read-all-bytes path)) (.update md (byte 0)))
-        (do (add! "absent") (add! path))))
-    (bdigest/hex (.digest md))))
+  (try
+    (bdigest/sha256-hex-framed (into [] (mapcat part) (concat present absent)))
+    (catch clojure.lang.ExceptionInfo e
+      (if (contains? #{::bdigest/not-a-file ::bdigest/unreadable} (:type (ex-data e)))
+        nil
+        (throw e)))))
 
 (defn stamp-path
   "The stamp of the project at `dir`."
@@ -74,12 +85,13 @@
   is written last, once the links are in place, and the markers of the
   files' times after it. When the files changed since they were read, as an
   edit during a long install does, no stamp is written: the old one stays
-  stale and the next run links again. Returns the stamp's path, or nil when
-  it was left alone."
+  stale and the next run links again; a file that could not be hashed, read
+  or recorded alike, leaves it stale the same way. Returns the stamp's path,
+  or nil when it was left alone."
   [config dir inputs]
   (let [stamp (stamp-path config dir)
-        recorded (or (:digest inputs) (digest inputs))]
-    (when (= recorded (digest inputs))
+        recorded (if (contains? inputs :digest) (:digest inputs) (digest inputs))]
+    (when (and recorded (= recorded (digest inputs)))
       (fs/create-dirs (fs/parent stamp))
       ;; A stamp lost in a crash only makes the next run link again.
       (bfs/atomic-write! (fs/absolutize stamp) recorded {:fsync? false})
@@ -89,9 +101,11 @@
 (defn fresh?
   "Whether the links of the project at `dir` were made from exactly `inputs`."
   [config dir inputs]
-  (let [stamp (stamp-path config dir)]
-    (and (fs/regular-file? stamp)
-         (= (str/trim (slurp (str stamp))) (digest inputs)))))
+  (let [stamp (stamp-path config dir)
+        now (digest inputs)]
+    (and (some? now)
+         (fs/regular-file? stamp)
+         (= (str/trim (slurp (str stamp))) now))))
 
 (defn touch!
   "Marks the stamp of the project at `dir` as current for `inputs`, files

@@ -90,6 +90,68 @@
   (write! "two" ".breto.local.edn" "{}")
   (is (not= (inputs/digest (current "one")) (inputs/digest (current "two")))))
 
+(deftest the-digest-frames-each-input
+  (testing "contents holding the separator another layout would use stay apart"
+    (write! "x" ".breto.edn" (str "a" (char 0) "absent"))
+    (write! "y" ".breto.edn" "a")
+    (is (not= (inputs/digest {:present [(path "x" ".breto.edn")] :absent []})
+              (inputs/digest {:present [(path "y" ".breto.edn")] :absent []}))))
+  (testing "a path and contents are not read as another split"
+    (write! "z" "ab" "c")
+    (write! "z" "a" "bc")
+    (is (not= (inputs/digest {:present [(path "z" "ab")] :absent []})
+              (inputs/digest {:present [(path "z" "a")] :absent []}))))
+  (testing "an empty file is told apart from an absent one"
+    (write! "e" ".breto.edn" "")
+    (let [inputs {:present [(path "e" ".breto.edn")] :absent []}
+          empty-digest (inputs/digest inputs)]
+      (fs/delete (path "e" ".breto.edn"))
+      (is (not= empty-digest (inputs/digest inputs)))))
+  (testing "the digest is the framed SHA-256 of tags, paths and contents"
+    (write! "f" ".breto.edn" "{}")
+    (let [p (str (path "f" ".breto.edn"))
+          q (str (path "f" ".breto.local.edn"))
+          framed (fn [parts]
+                   (let [out (java.io.ByteArrayOutputStream.)]
+                     (doseq [^String part parts
+                             :let [bs (.getBytes part "UTF-8")]]
+                       (.write out (.array (.putLong (java.nio.ByteBuffer/allocate 8) (alength bs))))
+                       (.write out bs))
+                     (.formatHex (java.util.HexFormat/of)
+                                 (.digest (java.security.MessageDigest/getInstance "SHA-256") (.toByteArray out)))))]
+      (is (= (framed ["present" p "{}" "absent" q])
+             (inputs/digest {:present [p] :absent [q]}))))))
+
+(deftest a-file-that-cannot-be-hashed-leaves-the-project-stale
+  (write! "u" ".breto.edn" "{}")
+  (let [file (path "u" ".breto.edn")
+        recorded (current "u")
+        c (cfg)]
+    (inputs/stamp! c (path "u") (inputs/loaded recorded))
+    (is (inputs/fresh? c (path "u") recorded))
+    (fs/set-posix-file-permissions file "---------")
+    (try
+      (if (fs/readable? file)
+        (do (println "SKIPPED a-file-that-cannot-be-hashed-leaves-the-project-stale: a mode 000 file stays readable here (root?)")
+            (is true))
+        (do
+          (testing "the digest is unknown, not an error"
+            (is (nil? (inputs/digest recorded))))
+          (testing "the stamp no longer matches"
+            (is (not (inputs/fresh? c (path "u") recorded))))
+          (testing "no stamp is written from inputs read while the file was unreadable"
+            (fs/delete (inputs/stamp-path c (path "u")))
+            (is (nil? (inputs/stamp! c (path "u") (inputs/loaded recorded))))
+            (is (not (fs/exists? (inputs/stamp-path c (path "u"))))))
+          (testing "nor once it is readable again, from that load"
+            (let [loaded-while-unreadable (inputs/loaded recorded)]
+              (fs/set-posix-file-permissions file "rw-------")
+              (is (nil? (inputs/stamp! c (path "u") loaded-while-unreadable)))
+              (is (some? (inputs/stamp! c (path "u") (inputs/loaded recorded))))
+              (is (inputs/fresh? c (path "u") recorded))))))
+      (finally
+        (fs/set-posix-file-permissions file "rw-------")))))
+
 (deftest the-stamp-records-the-inputs
   (write! "app" ".breto.edn" "{}")
   (let [recorded (current "app")
