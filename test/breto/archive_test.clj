@@ -138,19 +138,97 @@
     (is (= "binary" (slurp (path "out" "tool"))))
     (is (= ["share/x" "share/y" "tool"] (archive/listing (path "out") 10)))))
 
-(deftest a-zip-symbolic-link-fails-to-unpack
+(defn- unix-mode!
+  "Marks the first entry of the zip `file` as made on Unix with `mode`."
+  [file mode]
+  (patch! file central-header 5 (byte-array [3]))
+  (patch! file central-header 38 (int-le (bit-shift-left mode 16))))
+
+(deftest a-zip-symbolic-link-out-of-the-tree-fails-to-unpack
   (let [file (zip! "link.zip" [["tool/link" "/etc/passwd"]])]
-    (patch! file central-header 5 (byte-array [3]))
-    (patch! file central-header 38 (int-le (bit-shift-left 0120777 16)))
+    (unix-mode! file 0120777)
     (let [data (try (archive/unpack! file :zip "link.zip" (path "out") 1) nil
                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
       (is (= :unpack-failed (:breto/problem data)))
-      (is (str/includes? (:stderr data) "symlink"))
-      (is (not (fs/exists? (path "out" "link")))))))
+      (is (str/includes? (:stderr data) "points outside the root"))
+      (is (= ["tool/link"] (:escaping data)))
+      (is (not (fs/exists? (path "out" "link") {:nofollow-links true}))))))
+
+(deftest a-zip-symbolic-link-inside-the-tree-unpacks
+  (let [file (zip! "lib.zip" [["qpdf/lib/libqpdf.so.30" "libqpdf.so.30.4.2"] ["qpdf/lib/libqpdf.so.30.4.2" "library"]])]
+    (unix-mode! file 0120777)
+    (archive/unpack! file :zip "lib.zip" (path "out") 1)
+    (is (fs/sym-link? (path "out" "lib" "libqpdf.so.30")))
+    (is (= "libqpdf.so.30.4.2" (str (fs/read-link (path "out" "lib" "libqpdf.so.30")))))
+    (is (= "library" (slurp (path "out" "lib" "libqpdf.so.30"))))))
+
+(deftest a-zip-directory-entry-with-a-file-mode-unpacks-as-a-directory
+  ;; goxz records the top directory of its zips with the mode of a regular file
+  (let [file (zip! "goxz.zip" [["tool_v1_darwin_arm64/" ""] ["tool_v1_darwin_arm64/tool" "binary"]])]
+    (unix-mode! file 0100755)
+    (archive/unpack! file :zip "goxz.zip" (path "out") 1)
+    (is (= "binary" (slurp (path "out" "tool"))))))
+
+(defn- deflated-ratio
+  "How many times smaller raw deflate at the JDK's default level makes `bs`."
+  [^bytes bs]
+  (let [out (java.io.ByteArrayOutputStream.)]
+    (with-open [d (java.util.zip.DeflaterOutputStream. out (java.util.zip.Deflater. -1 true))]
+      (.write d bs))
+    (/ (double (alength bs)) (.size out))))
+
+(defn- zip-bytes!
+  "Writes a zip `name` holding one entry `entry` with the bytes `bs`."
+  [name entry ^bytes bs]
+  (let [file (path name)]
+    (with-open [out (java.util.zip.ZipOutputStream. (java.io.FileOutputStream. file))]
+      (.putNextEntry out (java.util.zip.ZipEntry. ^String entry))
+      (.write out bs)
+      (.closeEntry out))
+    file))
+
+(deftest a-zip-entry-may-decode-to-up-to-1000-times-its-size
+  (let [n (* 2 1024 1024)
+        sparse (let [bs (byte-array n) r (java.util.Random. 7)]
+                 (doseq [i (range 0 n 8000)] (aset-byte bs i (unchecked-byte (.nextInt r 256))))
+                 bs)
+        zeros (byte-array n)]
+    (is (< 500 (deflated-ratio sparse) 1000) "a ratio near scan4all's YAML, far above 100")
+    (is (< 1000 (deflated-ratio zeros)) "filler near deflate's limit")
+    (archive/unpack! (zip-bytes! "text.zip" "dos.yaml" sparse) :zip "text.zip" (path "text") 0)
+    (is (= n (fs/size (path "text" "dos.yaml"))))
+    (let [data (try (archive/unpack! (zip-bytes! "zeros.zip" "zeros" zeros) :zip "zeros.zip" (path "zeros") 0) nil
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (is (= :unpack-failed (:breto/problem data)))
+      (is (str/includes? (:stderr data) "1000 times")))
+    (is (empty? (fs/list-dir (path "zeros"))))))
+
+(defn- declare-size!
+  "Sets the uncompressed size every central directory record of the zip
+  `file` declares to `n` bytes."
+  [file n]
+  (let [data (fs/read-all-bytes file)
+        size (int-le n)]
+    (doseq [i (range (- (alength data) 4))
+            :when (java.util.Arrays/equals (java.util.Arrays/copyOfRange data (int i) (int (+ i 4))) central-header)]
+      (System/arraycopy size 0 data (+ i 24) 4))
+    (fs/write-bytes file data)))
+
+(deftest with-the-ratio-off-the-absolute-caps-alone-stop-a-zip-bomb
+  ;; five entries declaring 4 GiB each pass the per-entry cap one by one
+  ;; and together pass the 16 GiB total, checked before any data is read
+  (let [file (zip! "bomb.zip" (for [i (range 5)] [(str "f" i) "x"]))]
+    (declare-size! file 0xfffffff0)
+    (with-redefs [archive/zip-limits (assoc archive/zip-limits :max-ratio nil)]
+      (let [data (try (archive/unpack! file :zip "bomb.zip" (path "out") 0) nil
+                      (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (str/includes? (:stderr data) "declares more than 17179869184 bytes"))))
+    (is (empty? (fs/list-dir (path "out"))))))
 
 (deftest a-zip-declaring-more-than-the-caps-fails-before-writing
   (let [file (zip! "many.zip" (for [i (range 3)] [(str "f" i) "x"]))]
-    (with-redefs [archive/tar-limits (assoc archive/tar-limits :max-entries 2)]
+    (with-redefs [archive/zip-limits (assoc archive/zip-limits :max-entries 2)]
       (is (= :unpack-failed (:breto/problem (try (archive/unpack! file :zip "many.zip" (path "out") 0) nil
                                                  (catch clojure.lang.ExceptionInfo e (ex-data e)))))))
     (is (empty? (fs/list-dir (path "out"))))))
