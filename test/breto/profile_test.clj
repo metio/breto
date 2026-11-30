@@ -49,8 +49,12 @@
          (profile/problems {"kube" {"x" {:run "make"}}})))
   (is (= ["option x of profile kube: :confirm is true or false"]
          (profile/problems {"kube" {"x" {:confirm "yes"}}})))
-  (is (= ["option x of profile kube: :env maps variable names other than PATH and BRETO_* to strings"]
-         (profile/problems {"kube" {"x" {:env {"BRETO_X" "1"}}}}))))
+  (is (= [(str "option x of profile kube: :env may not set BRETO_X: PATH and BRETO_* belong to breto, and"
+               " variables that make other programs load or run code on their own (LD_*, DYLD_*, GIT_*,"
+               " BASH_ENV, PROMPT_COMMAND, EDITOR and the like) are refused")]
+         (profile/problems {"kube" {"x" {:env {"BRETO_X" "1"}}}})))
+  (is (= ["option x of profile kube: :env maps variable names to strings"]
+         (profile/problems {"kube" {"x" {:env {"1X" "1"}}}}))))
 
 (deftest later-layers-add-options-and-replace-those-of-the-same-name
   (is (= {"kube" {"staging" {:env {"KUBECONFIG" "/mine"}}

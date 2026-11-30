@@ -115,7 +115,9 @@ Configure `:token-command`, or set `GITHUB_TOKEN` or `GH_TOKEN`, to raise GitHub
 | `breto install [--query TERMS]` | Without packages, lists every definition in fzf or sk to choose any number from, and installs them. Without a finder it asks for a search and the numbers of the matches instead. |
 | `breto search [TERM...]` | The definitions whose name, description or source contains every term, one per line: name, description, source. |
 | `breto exec COMMAND [ARG...] [--dir DIR]` | Brings the project up to date and runs a command of its packages, which the scripts in its bin directory do when a file deciding its versions changed; see [Project environments](#project-environments). |
-| `breto env [--shell fish] [--only project\|declared] [--dir DIR]` | Links the versions the nearest `.breto.edn` lists into a bin directory of the project and prints the shell code putting it first on `PATH`; see [Project environments](#project-environments). |
+| `breto env [--shell fish] [--only project\|declared] [--dir DIR]` | Links the versions the nearest `.breto.edn` lists into a bin directory of the project and prints the shell code putting it first on `PATH`, once the project is allowed; see [Project environments](#project-environments). |
+| `breto allow [--dir DIR]` | Allows the project's `.breto.edn`, `.breto.local.edn` and group files with the content they hold now, so `env` and the shell hook act on it; see [Allowing a project](#allowing-a-project). |
+| `breto deny [--dir DIR]` | Denies them as they are now, so the shell hook leaves the project alone without asking until one of them changes. |
 | `breto profile [PROFILE [OPTION]] [--clear] [--yes] [--dir DIR]` | Selects which option of each of the project's profiles `breto env` and `breto run` set the variables of; without an option, chooses it in fzf or sk; see [Profiles](#profiles). |
 | `breto use PKG VERSION` | Activates a version that is already installed. |
 | `breto use PKG --previous` | Rolls back to the newest installed version older than the active one. For a configured package it prints the `:pins` entry that keeps the next `update` from switching back. |
@@ -171,7 +173,7 @@ breto env --shell fish | source
 bash -c 'eval "$(breto env --only project)"; exec bash --norc'
 ```
 
-In bash, the hook `breto hook bash` prints does this on its own: evaluated in `.bashrc`, it runs `breto env` when the shell enters a directory below a `.breto.edn` or one of the files in `BRETO_ENV_FILES` changes, and takes the project's bin directory off `PATH` again, through `BRETO_ENV_BIN`, when the shell leaves the project. Between those it costs a few file tests per prompt. The hook runs `breto env --no-install`, which only links versions that are installed and never waits for another breto run, since Ctrl-C may not reach a command a prompt hook runs; it exits with code 3 when the project needs a version that is missing. The hook then starts a `breto env` in the background that installs it, waiting for a running update if necessary, and the first prompt after that finishes switches the shell to the project; a failed install prints its output once. `eval "$(breto env)"` installs in the foreground instead, and `--no-wait` makes it fail at once when installing has to wait for another run. A failing `breto env` is retried once the file changes or the shell enters the project again, not on every prompt.
+In bash, the hook `breto hook bash` prints does this on its own for an [allowed](#allowing-a-project) project: evaluated in `.bashrc`, it runs `breto env` when the shell enters a directory below a `.breto.edn` or one of the files in `BRETO_ENV_FILES` changes, and takes the project's bin directory off `PATH` again, through `BRETO_ENV_BIN`, when the shell leaves the project. Between those it costs a few file tests per prompt. The hook runs `breto env --no-install`, which only links versions that are installed and never waits for another breto run, since Ctrl-C may not reach a command a prompt hook runs; it exits with code 3 when the project needs a version that is missing. The hook then starts a `breto env` in the background that installs it, waiting for a running update if necessary, and the first prompt after that finishes switches the shell to the project; a failed install prints its output once. `eval "$(breto env)"` installs in the foreground instead, and `--no-wait` makes it fail at once when installing has to wait for another run. A failing `breto env` is retried once the file changes or the shell enters the project again, not on every prompt.
 
 ```sh
 eval "$(breto hook bash)"
@@ -184,6 +186,22 @@ A package whose definition has `:env` also sets those variables, such as `JAVA_H
 A package without a version uses the active version, else the most recently installed one. Versions that are not installed yet are installed without activating them, so the commands in `:bin-dir` keep their versions. Everything but the shell code goes to stderr. Each run makes the project's bin directory hold exactly what the file lists and replaces the `PATH` entry of a project entered before. The `PATH` it prints also drops entries that repeat.
 
 Switching to a branch that names other versions needs no extra step. The commands of the packages in the project's bin directory that are scripts or native binaries are short sh scripts that compare the modification times of `.breto.edn`, `.breto.local.edn` and the group files with a stamp breto wrote when it linked them; a project file that appears or disappears counts as well. Nothing changed costs a few file tests, about a millisecond, and the command starts directly. Otherwise the script calls `breto exec`, which compares a hash of those files with the one in the stamp: for the same content it only renews the stamp, and for anything else it installs what is missing and links the project anew, then runs the command. This works outside an interactive shell too, so an editor or a script calling a tool by its path gets the right version. A project pinning breto itself links it without such a script. Anything else a package links, such as a jar a command names on a classpath, stays a plain link, so it reads as itself and does not trigger an update.
+
+### Allowing a project
+
+A project file can run a command when the shell enters its directory, put commands of its own first on `PATH` and set variables, so `breto env` and the shell hook act on a project only once it is allowed, as direnv asks with `direnv allow`. Until then, entering the project prints one line and changes nothing: no package is installed, nothing is linked or put on `PATH`, no variable is set and no `:on-enter` command runs.
+
+```text
+[breto] /home/me/src/app is not allowed; review its .breto.edn, then run: breto allow --dir /home/me/src/app
+```
+
+`breto allow` records the content the project's `.breto.edn`, `.breto.local.edn` and the group files its packages come from hold at that moment. Editing, adding or removing any of them asks again, with a line saying the project changed. The shell hook notices an allowance at the next prompt and enters the project as if the shell had just arrived, menu and `:on-enter` included. `breto deny` keeps the hook quiet about the project until a file changes. The decisions are kept in `$XDG_STATE_HOME/breto/trust`, a directory only the user can enter; one that another user owns or others may write is refused. `breto env` exits with code 4 for a project that is not allowed.
+
+`breto env --shell github`, which the GitHub action runs on the checkout of its own workflow, needs no allowance: the workflow builds and runs that checkout anyway. Commands run by hand, such as `breto run`, act on the project in the directory they are run in without one, as `make` does; `breto exec`, which the project's bin directory runs on its own once a file deciding its versions changed, refuses files that changed after the allowance.
+
+breto finds the project by searching upward from the current directory, never above the home directory and never through a directory, reached through any links, that another user owns or that its group or others may write. A `.breto.edn` in `/tmp`, in a shared directory or above a checkout therefore never speaks for a directory below it, and a project file that others may write is refused rather than read.
+
+`:env` of a project, group, profile, command or package refuses the variables that make programs other than the project's tools load or run code: the dynamic loader's (`LD_*`, `DYLD_*`, `GCONV_PATH`), the shell's start-up files, prompts and exported functions (`BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `PS1`, `BASH_FUNC_*` and the like), `HOME`, all of `GIT_*`, the askpass helpers, editors and pagers, besides `PATH` and `BRETO_*`. Options of a toolchain's runtime, such as `NODE_OPTIONS` or `JAVA_TOOL_OPTIONS`, stay allowed for the project's own tools; the allowance covers them.
 
 ### Project variables and commands
 
@@ -717,6 +735,12 @@ Projects rename assets, change archive formats and move between hosts. The keys 
 Version 0.0.11 installs `iamb-x86_64-unknown-linux-musl.tgz` with one leading component stripped, and 0.13.1 uses the current keys. A project that moved from GitLab to GitHub keeps one package name with an entry such as `{:before "2.0.0" :source {:gitlab "gitlab.com/group/project"} :url "…"}`, and both old and new versions stay installable. Defaults such as the GitHub download URL are worked out separately for each entry.
 
 Versions compare by their runs of digits and letters, with numbers compared numerically, so `0.0.13` follows `0.0.12` and `2026.9` follows `2025.12`.
+
+## Upgrading
+
+### Project allowance (releases from 2026-11-30)
+
+`breto env` and the shell hook act on a project only after `breto allow` in it, and again after any change to its project or group files; see [Allowing a project](#allowing-a-project). Run `breto allow --dir DIR` once in each project, and in each new checkout or worktree, after reviewing its files. `eval "$(breto env)"` in scripts needs the same, while the GitHub action (`--shell github`) needs nothing. A project file `:env` setting one of the refused variables, such as `LD_LIBRARY_PATH`, `GIT_SSH_COMMAND` or `EDITOR`, now fails to load; move the setting into a command's `:run`. A project above the home directory, or one reached through a directory that another user owns or others may write, is no longer found.
 
 ## Development
 

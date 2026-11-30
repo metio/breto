@@ -13,7 +13,9 @@
 
 (defn- fake-breto!
   "A breto that logs each env call and prints the exports of a project bin
-  directory, or fails when the project file says :fail. A project file saying
+  directory, or fails when the project file says :fail. A project file
+  saying :untrusted is refused with exit code 4 until the project holds a
+  file named allowed. A project file saying
   :missing fails with exit code 3 under --no-install until a call without it
   installed, and one saying :broken fails that call."
   []
@@ -24,6 +26,9 @@
              "echo \"$dir\" >> " (path "calls") "\n"
              "echo \"$*\" >> " (path "args") "\n"
              "grep -qs :fail \"$dir/.breto.edn\" && { echo failed >&2; exit 1; }\n"
+             "if grep -qs :untrusted \"$dir/.breto.edn\" && [ ! -f \"$dir/allowed\" ]; then\n"
+             "  echo \"[breto] $dir is not allowed\" >&2; exit 4\n"
+             "fi\n"
              "if grep -qs :missing \"$dir/.breto.edn\" && [ ! -f \"$dir/installed\" ]; then\n"
              "  case \" $* \" in *\" --no-install \"*) echo missing >&2; exit 3 ;; esac\n"
              "  grep -qs :broken \"$dir/.breto.edn\" && { echo boom >&2; exit 1; }\n"
@@ -228,3 +233,37 @@
                     "echo \"PROJECT=$BRETO_PROJECT\"\n")]
     (is (= (str "PROJECT=" (path "app"))
            (str/trim (:out (process/shell {:dir (path) :env (outside-projects) :out :string :err :string} "bash" "--norc" "-c" script)))))))
+
+(deftest a-project-nobody-allowed-is-left-and-asked-about-once
+  (fake-breto!)
+  (project! "app" "{:untrusted true}")
+  (let [script (str "export XDG_RUNTIME_DIR=" (path) " XDG_STATE_HOME=" (path "state") "\n"
+                    "PATH=" (path "fake") ":/usr/bin:/bin\nsource \"$HOOK\"\n"
+                    "cd " (path "app") "\n__breto_env\n__breto_env\n__breto_env\n"
+                    "echo \"PROJECT=$BRETO_PROJECT\"\n")
+        {:keys [out err]} (process/shell {:dir (path) :env (outside-projects) :out :string :err :string}
+                                         "bash" "--norc" "-c" script)]
+    (is (= "PROJECT=" (str/trim out)))
+    (is (= 1 (count (re-seq #"is not allowed" err))) err)
+    (is (= 1 (count (calls))))))
+
+(deftest allowing-a-project-switches-to-it-at-the-next-prompt-with-enter
+  (fake-breto!)
+  (project! "app" "{:untrusted true}")
+  (is (= (str "PATH=" (path "envs" "app") ":" (path "fake") ":/usr/bin:/bin|PROJECT=" (path "app"))
+         (session (str "export XDG_RUNTIME_DIR=" (path) " XDG_STATE_HOME=" (path "state"))
+                  (str "cd " (path "app"))
+                  "true"
+                  (str "sleep 0.05; touch allowed; mkdir -p " (path "state" "breto" "trust")
+                       "; touch " (path "state" "breto" "trust" "entry.edn")))))
+  (is (= 2 (count (calls))))
+  (is (str/includes? (last (str/split-lines (slurp (path "args")))) "--enter")
+      "the first run after the allowance enters the project"))
+
+(deftest a-project-that-loses-its-allowance-is-left
+  (fake-breto!)
+  (project! "app" "{:packages [\"kind\"]}")
+  (is (= (str "PATH=" (path "fake") ":/usr/bin:/bin|PROJECT=")
+         (session (str "export XDG_RUNTIME_DIR=" (path) " XDG_STATE_HOME=" (path "state"))
+                  (str "cd " (path "app"))
+                  "sleep 0.05; echo '{:untrusted true}' > .breto.edn"))))

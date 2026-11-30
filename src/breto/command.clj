@@ -8,13 +8,43 @@
             [breto.platform :as platform]
             [clojure.string :as str]))
 
+(def refused-env-names
+  "Variables no project, group, profile or package may set. PATH and
+  BRETO_* belong to breto. The others make programs a user runs in any
+  directory, not only the project's tools, load or run code the project
+  chose: the dynamic loader's (LD_*, DYLD_*, GCONV_PATH), the shell's
+  start-up files, prompts, options and exported functions, the home
+  directory every dotfile is found through, and the programs git, ssh,
+  sudo and terminal tools start on their own (all of GIT_*, the askpass
+  helpers, editors and pagers). Options of a toolchain's runtime, such as
+  NODE_OPTIONS or JAVA_TOOL_OPTIONS, stay allowed, because projects set
+  them for their own tools; the user's allowance of the project file
+  covers them. Each entry is an exact name, or a prefix when it ends in *."
+  ["PATH" "BRETO_*"
+   "LD_*" "DYLD_*" "GCONV_PATH" "LOCPATH" "HOSTALIASES"
+   "BASH_ENV" "ENV" "BASH_FUNC_*" "PROMPT_COMMAND" "PS0" "PS1" "PS2" "PS3" "PS4"
+   "SHELLOPTS" "BASHOPTS" "IFS" "CDPATH" "GLOBIGNORE" "ZDOTDIR" "HOME" "SHELL" "TERMINFO" "INPUTRC"
+   "GIT_*" "SSH_ASKPASS" "SSH_ASKPASS_REQUIRE" "SUDO_ASKPASS" "SSH_AUTH_SOCK"
+   "EDITOR" "VISUAL" "PAGER" "MANPAGER" "BROWSER" "LESSOPEN" "LESSCLOSE"])
+
+(defn refused-env-name?
+  "Whether `name` is one of `refused-env-names`."
+  [name]
+  (some (fn [entry]
+          (if (str/ends-with? entry "*")
+            (str/starts-with? name (subs entry 0 (dec (count entry))))
+            (= entry name)))
+        refused-env-names))
+
 (defn env-problems [env]
-  (when-not (and (map? env)
-                 (every? (fn [[k v]] (and (string? k) (re-matches #"[A-Za-z_][A-Za-z0-9_]*" k)
-                                          (not= "PATH" k) (not (str/starts-with? k "BRETO_"))
-                                          (string? v)))
-                         env))
-    [":env maps variable names other than PATH and BRETO_* to strings"]))
+  (if-not (and (map? env)
+               (every? (fn [[k v]] (and (string? k) (re-matches #"[A-Za-z_][A-Za-z0-9_]*" k) (string? v)))
+                       env))
+    [":env maps variable names to strings"]
+    (when-let [refused (seq (sort (filter refused-env-name? (keys env))))]
+      [(str ":env may not set " (str/join ", " refused)
+            ": PATH and BRETO_* belong to breto, and variables that make other programs load or run code"
+            " on their own (LD_*, DYLD_*, GIT_*, BASH_ENV, PROMPT_COMMAND, EDITOR and the like) are refused")])))
 
 (defn- run-valid? [run]
   (or (and (string? run) (not (str/blank? run)))
