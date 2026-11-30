@@ -20,6 +20,7 @@
             [breto.store :as store]
             [breto.token :as token]
             [briko.cli :as cli]
+            [briko.terminal :as terminal]
             [clojure.stacktrace :as stacktrace]))
 
 (def ^:private usage
@@ -122,7 +123,9 @@ Every failure is explained with what to do; --debug adds each request and stack 
          :run-hook proc/run-bounded
          :pick proc/pick
          :ask proc/ask
-         :interactive? (some? (System/console))))
+         ;; stdin and stderr both terminals; where the streams cannot be
+         ;; told (macOS without a tty check), the runtime's console decides
+         :interactive? (terminal/attended? {:when-unknown :console})))
 
 (defn context
   "Everything a command needs, from the parsed options."
