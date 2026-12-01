@@ -105,6 +105,29 @@
 (defn- mono [extra]
   (s/normalize (merge {:name "tool" :source {:github "acme/mono"} :tag-prefix "cli/v" :asset "tool"} extra)))
 
+(deftest a-skipped-latest-release-is-listed-without-the-token-an-allow-list-refuses
+  (let [sent (atom [])
+        listing "https://api.github.com/repos/bridgecrewio/checkov/releases?per_page=100"
+        io {:github-token (constantly {:token "t0ken"})
+            :get-text (fn [url headers]
+                        (swap! sent conj [url (contains? headers "Authorization")])
+                        (cond
+                          (= url "https://github.com/bridgecrewio/checkov/releases/latest")
+                          (cheshire.core/generate-string {:tag_name "3.4.12"})
+
+                          (contains? headers "Authorization")
+                          (throw (ex-info (str "GET " url " returned 403")
+                                          {:breto/problem :http-status :url url :status 403
+                                           :headers {"x-ratelimit-remaining" "4989"}
+                                           :body "{\"message\": \"Although you appear to have the correct authorization credentials, the `bridgecrewio` organization has an IP allow list enabled\"}"}))
+
+                          :else
+                          (cheshire.core/generate-string (for [t ["3.4.12" "3.4.11" "3.4.9"]] {:tag_name t}))))}
+        pkg (s/normalize {:name "checkov" :source {:github "bridgecrewio/checkov"} :tag-prefix "" :asset "checkov.zip"
+                          :skip ["3.4.12" "3.4.11"]})]
+    (is (= {:tag "3.4.9" :version "3.4.9"} (source/newest pkg io)))
+    (is (= [[listing true] [listing false]] (filter #(= listing (first %)) @sent)))))
+
 (deftest a-latest-release-of-another-component-falls-back-to-the-newest-with-the-prefix
   (is (= {:tag "cli/v1.2.0" :version "1.2.0"}
          (source/newest (mono {}) (serving-releases "helm/v9.0.0" ["helm/v9.0.0" "cli/v1.1.0" "cli/v1.2.0" "dashboard/v3.0.0"]))))

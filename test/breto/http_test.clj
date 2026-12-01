@@ -7,6 +7,7 @@
             [breto.http :as http]
             [briko.http :as bhttp]
             [briko.http.fake :as fake]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [org.httpkit.server :as httpkit]))
 
@@ -148,8 +149,29 @@
         (is (= :http-status (:breto/problem data)))
         (is (= 429 (:status data)))
         (is (= {"retry-after" "7"} (:headers data)))
+        (is (= "slow down" (:body data)))
         (is (http/rate-limited? data))
         (is (<= 6 (http/upstream-wait) 7))))))
+
+(deftest a-refusal-keeps-githubs-rate-headers-and-a-printable-excerpt-of-its-body
+  (with-servers [(fn [_] {:status 403
+                          :headers {"X-RateLimit-Limit" "5000" "X-RateLimit-Remaining" "4989"
+                                    "X-RateLimit-Used" "11" "X-RateLimit-Resource" "core"
+                                    "X-RateLimit-Reset" "1796114754" "X-GitHub-Request-Id" "C422"}
+                          :body (str "{\"message\":\"refused\u001b[31m\nby policy\"}" (apply str (repeat 10000 "x")))})]
+    (fn [a]
+      (let [data (problem-of #(http/get-text (str a "/v") {}))]
+        (is (= {"x-ratelimit-limit" "5000" "x-ratelimit-remaining" "4989" "x-ratelimit-used" "11"
+                "x-ratelimit-resource" "core" "x-ratelimit-reset" "1796114754"}
+               (:headers data)))
+        (is (str/starts-with? (:body data) "{\"message\":\"refused"))
+        (is (not (re-find #"[\x00-\x1f]" (:body data))))
+        (is (<= (count (:body data)) 500))
+        (is (not (http/rate-limited? data)))))))
+
+(deftest an-empty-refusal-body-has-no-excerpt
+  (is (nil? (http/body-excerpt (byte-array 0))))
+  (is (nil? (http/body-excerpt nil))))
 
 (deftest redirects-are-followed-and-keep-the-token-only-on-their-origin
   (let [seen (atom [])]

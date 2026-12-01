@@ -8,6 +8,7 @@
   (:require [breto.log :as log]
             [briko.http :as http]
             [briko.http.json :as hjson]
+            [briko.text :as text]
             [clojure.string :as str])
   (:import (java.nio.charset StandardCharsets)))
 
@@ -47,8 +48,25 @@
     ::http/idle-timeout ::http/failed ::http/interrupted})
 
 (def ^:private kept-headers
-  "The headers a refusal keeps, those that name a wait."
-  ["x-ratelimit-remaining" "x-ratelimit-reset" "retry-after"])
+  "The headers a refusal keeps: those that name a wait, and the rest of
+  GitHub's rate-limit headers, which tell a limit that is used up from a
+  refusal for another reason."
+  ["x-ratelimit-limit" "x-ratelimit-remaining" "x-ratelimit-used" "x-ratelimit-resource"
+   "x-ratelimit-reset" "retry-after"])
+
+(def ^:private refusal-body-bytes
+  "The bytes of a refusal's body read for its excerpt. GitHub's refusals
+  are a JSON object of a message and a documentation URL, a few hundred
+  bytes."
+  4096)
+
+(defn body-excerpt
+  "The start of a refusal's `body` as one printable line of at most 500
+  columns, made safe by briko.text/excerpt, or nil for an empty body."
+  [^bytes body]
+  (when (and body (pos? (alength body)))
+    (let [n (min (alength body) refusal-body-bytes)]
+      (text/excerpt (String. body 0 (int n) StandardCharsets/UTF_8) {:max-columns 500}))))
 
 (defn- now
   "The time in epoch seconds."
@@ -89,13 +107,14 @@
 (defn- ok!
   "`response` to a GET of `url` once its wait is noted, or an :http-status
   problem unless its status is 2xx."
-  [url {:keys [status headers] :as response}]
+  [url {:keys [status headers body] :as response}]
   (log/debug "GET" url "->" status)
   (note-wait! url headers)
   (when-not (<= 200 status 299)
     (throw (ex-info (str "GET " url " returned " status)
-                    {:breto/problem :http-status :url url :status status
-                     :headers (select-keys headers kept-headers)})))
+                    (cond-> {:breto/problem :http-status :url url :status status
+                             :headers (select-keys headers kept-headers)}
+                      (bytes? body) (assoc :body (body-excerpt body))))))
   response)
 
 (defn- refused!

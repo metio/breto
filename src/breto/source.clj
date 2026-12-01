@@ -167,7 +167,8 @@
             (tagged pkg (or (get-in (fetch-json get-text url {"Accept" "application/json"}) ["info" "version"])
                             (throw (ex-info (str "no info.version in " url) {:breto/problem :no-release :url url})))))
     :cargo (if-let [repo (:git source)]
-             (let [head (fetch-json get-text (cargo/head-url repo) (github/api-headers io))
+             (let [url (cargo/head-url repo)
+                   head (document/read-json url (github/api-text io url))
                    version (cargo/git-version (get head "sha") (get-in head ["commit" "committer" "date"]))]
                {:tag version :version version})
              (or (newest-listed pkg io #{})
@@ -188,8 +189,7 @@
   source without a release listing."
   [{:keys [source] :as pkg} {:keys [get-text] :as io}]
   (case (package/source-kind pkg)
-    :github (->> (fetch-json get-text (str "https://api.github.com/repos/" (:github source) "/releases?per_page=100")
-                             (github/api-headers io) {:keys :keyword})
+    :github (->> (github/api-json io (str "https://api.github.com/repos/" (:github source) "/releases?per_page=100"))
                  (remove #(or (:draft %) (:prerelease %)))
                  (map :tag_name))
     :gitlab (->> (fetch-json get-text (gitlab-api (:gitlab source) "/releases?per_page=100") {} {:keys :keyword})
