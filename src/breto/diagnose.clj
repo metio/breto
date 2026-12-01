@@ -81,11 +81,53 @@
 (defn- epoch->instant [s]
   (try (str (Instant/ofEpochSecond (parse-long s))) (catch Exception _ nil)))
 
-(defn- rate-limited? [{:keys [status headers url]}]
-  (and (#{403 429} status)
-       (or (= "0" (get headers "x-ratelimit-remaining"))
-           (some? (get headers "retry-after"))
-           (str/includes? (str url) "api.github.com"))))
+(defn- refused? [{:keys [status]}]
+  (contains? #{403 429} status))
+
+(defn- github-api? [{:keys [url]}]
+  (str/starts-with? (str url) "https://api.github.com/"))
+
+(defn server-message
+  "What the server said in the excerpt of its refusal: the \"message\" of
+  a JSON body such as GitHub's, else the excerpt itself, or nil."
+  [{:keys [body]}]
+  (when-not (str/blank? body)
+    (if-let [[_ message] (re-find #"\"message\"\s*:\s*\"((?:[^\"\\]|\\.)*)\"" body)]
+      (str/replace message #"\\(.)" "$1")
+      body)))
+
+(defn- primary-limit?
+  "Whether a refusal says the requests allowed until the reset are used up."
+  [{:keys [headers] :as data}]
+  (and (refused? data) (= "0" (get headers "x-ratelimit-remaining"))))
+
+(defn- secondary-limit?
+  "Whether a refusal is GitHub's secondary rate limit, which it imposes on
+  bursts and concurrent requests whatever the primary limit has left: it
+  names a wait in retry-after, or says so in its message."
+  [{:keys [headers] :as data}]
+  (and (refused? data)
+       (or (some? (get headers "retry-after"))
+           (boolean (re-find #"(?i)secondary rate limit" (str (server-message data)))))))
+
+(defn- wait-text
+  "A retry-after value, seconds or an HTTP date, as words."
+  [retry-after]
+  (if (re-matches #"\d+" retry-after) (str retry-after " seconds") (str "until " retry-after)))
+
+(defn- rate-facts
+  "The rate-limit headers of a refusal, as facts."
+  [{:keys [headers]}]
+  (let [{:strs [x-ratelimit-limit x-ratelimit-remaining x-ratelimit-used x-ratelimit-resource
+                x-ratelimit-reset retry-after]} headers]
+    (cond-> []
+      x-ratelimit-remaining
+      (conj (str "The " (or x-ratelimit-resource "API") " limit had " x-ratelimit-remaining " requests left"
+                 (when x-ratelimit-limit (str " of " x-ratelimit-limit))
+                 (when x-ratelimit-used (str ", " x-ratelimit-used " used"))
+                 "."))
+      x-ratelimit-reset (conj (str "The limit resets at " (epoch->instant x-ratelimit-reset) "."))
+      retry-after (conj (str "The server asked to wait " (wait-text retry-after) " before retrying.")))))
 
 (defn- github-repo [{:keys [source]}]
   (:github source))
@@ -134,14 +176,33 @@
 (defn- http-explanation [{:keys [status url stage asset tag version] :as data} probes]
   (let [repo (github-repo data)]
     (cond
-      (rate-limited? data)
-      {:summary "GitHub's API refused the request because the rate limit is used up."
-       :facts (cond-> [(str "GET " url " returned " status)]
-                (get-in data [:headers "x-ratelimit-reset"])
-                (conj (str "The limit resets at " (epoch->instant (get-in data [:headers "x-ratelimit-reset"])))))
+      (primary-limit? data)
+      {:summary (str (if (github-api? data) "GitHub's API" "The server")
+                     " refused the request because the rate limit is used up.")
+       :facts (into [(str "GET " url " returned " status)] (rate-facts data))
        :advice ["Set :token-command in the config, e.g. [\"gh\" \"auth\" \"token\"]; authenticated requests get 5000 an hour instead of 60."
                 "Or export GITHUB_TOKEN or GH_TOKEN, e.g. with an EnvironmentFile= for the systemd service."
                 "Otherwise the next run after the reset time succeeds without changes."]}
+
+      (secondary-limit? data)
+      {:summary (str (if (github-api? data) "GitHub's API" "The server")
+                     " refused the request because too many were sent in a short time (a secondary rate limit).")
+       :facts (cond-> (into [(str "GET " url " returned " status)] (rate-facts data))
+                (server-message data) (conj (str "The server said: " (server-message data))))
+       :advice [(if-let [wait (get-in data [:headers "retry-after"])]
+                  (str "Wait " (wait-text wait) " before the next run; a run before that is refused again.")
+                  "Wait at least a minute before the next run; a run before that is refused again.")
+                "Spread the requests out: raise :delay in the config, or pass --delay."
+                "This limit applies whatever the hourly limit has left, so a token does not lift it."]}
+
+      (and (= 403 status) (github-api? data))
+      {:summary (if-let [message (server-message data)]
+                  (str "GitHub's API refused the request: " message (when-not (re-find #"[.!?]$" message) "."))
+                  "GitHub's API refused the request without saying why.")
+       :facts (into [(str "GET " url " returned 403")] (rate-facts data))
+       :advice ["The hourly limit was not used up, so waiting does not help."
+                "GitHub refuses a token for an organisation whose policy does not admit it, such as an IP allow list; the same request without a token may succeed."
+                "Repeat the request with curl, with and without the token, to see which of them GitHub refuses."]}
 
       (and (= 401 status) (str/starts-with? (str url) "https://api.github.com/"))
       {:summary "GitHub's API rejected the token breto sent."
@@ -197,7 +258,8 @@
 
       :else
       {:summary (str "The request was refused with status " status ".")
-       :facts [(str "GET " url " returned " status)]
+       :facts (cond-> [(str "GET " url " returned " status)]
+                (server-message data) (conj (str "The server said: " (server-message data))))
        :advice ["Open the URL in a browser to see what the server says."
                 "Rerun with --debug to see every request breto makes."]})))
 

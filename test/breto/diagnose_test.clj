@@ -40,14 +40,68 @@
                                                   {:repo (fn [_] (throw (ex-info "404" {})))}))
                      "does not exist")))
 
-(deftest rate-limits-recommend-a-token
-  (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :http-status :status 403 :stage :verify
-                                           :url "https://api.github.com/repos/a/b/releases/tags/v1"
-                                           :headers {"x-ratelimit-remaining" "0" "x-ratelimit-reset" "1793145600"}})
-                             {})]
-    (is (str/includes? (:summary d) "rate limit"))
+(defn- github-refusal [status headers body]
+  (diagnose/diagnose (ex-info "x" (cond-> {:breto/problem :http-status :status status :stage :resolve
+                                           :url "https://api.github.com/repos/bridgecrewio/checkov/releases?per_page=100"
+                                           :headers headers}
+                                    body (assoc :body body)))
+                     {}))
+
+(deftest a-used-up-rate-limit-recommends-a-token
+  (let [d (github-refusal 403 {"x-ratelimit-remaining" "0" "x-ratelimit-reset" "1793145600"} nil)]
+    (is (str/includes? (:summary d) "rate limit is used up"))
     (is (some #(str/includes? % "2026-") (:facts d)))
     (is (str/includes? (str/join (:advice d)) "GITHUB_TOKEN"))))
+
+(deftest a-429-with-no-requests-left-is-the-used-up-limit
+  (is (str/includes? (:summary (github-refusal 429 {"x-ratelimit-remaining" "0"} nil)) "rate limit is used up")))
+
+(deftest a-403-with-requests-left-is-not-a-used-up-limit
+  (testing "the headers of the checkov listing refused in packages CI on 2026-12-01"
+    (let [d (github-refusal 403 {"x-ratelimit-limit" "5000" "x-ratelimit-remaining" "4989" "x-ratelimit-used" "11"
+                                 "x-ratelimit-resource" "core" "x-ratelimit-reset" "1796114754"}
+                            nil)]
+      (is (not (str/includes? (:summary d) "used up")))
+      (is (not (str/includes? (:summary d) "secondary")))
+      (is (= "GitHub's API refused the request without saying why." (:summary d)))
+      (is (some #{"The core limit had 4989 requests left of 5000, 11 used."} (:facts d)))
+      (is (some #(str/includes? % "resets at 2026-12-01T08:45:54Z") (:facts d)))
+      (is (not (str/includes? (str/join (:advice d)) "GITHUB_TOKEN")))
+      (is (str/includes? (str/join (:advice d)) "waiting does not help"))))
+  (testing "GitHub's message is the summary"
+    (let [d (github-refusal 403 {"x-ratelimit-remaining" "4989"}
+                            "{\"message\":\"Although you appear to have the correct authorization credentials, the `x` organization has an IP allow list enabled.\",\"documentation_url\":\"https://docs.github.com\"}")]
+      (is (= "GitHub's API refused the request: Although you appear to have the correct authorization credentials, the `x` organization has an IP allow list enabled."
+             (:summary d)))))
+  (testing "a body that is not JSON is shown as it came"
+    (is (= "GitHub's API refused the request: Forbidden." (:summary (github-refusal 403 {} "Forbidden")))))
+  (testing "escaped quotes in the message are unescaped"
+    (is (str/includes? (:summary (github-refusal 403 {} "{\"message\":\"say \\\"no\\\"\"}")) "say \"no\""))))
+
+(deftest a-retry-after-is-the-secondary-limit
+  (let [d (github-refusal 403 {"x-ratelimit-remaining" "4000" "retry-after" "60"} nil)]
+    (is (str/includes? (:summary d) "secondary rate limit"))
+    (is (some #{"The server asked to wait 60 seconds before retrying."} (:facts d)))
+    (is (str/includes? (str/join (:advice d)) "Wait 60 seconds"))
+    (is (str/includes? (str/join (:advice d)) ":delay"))
+    (is (not (str/includes? (str/join (:advice d)) "GITHUB_TOKEN"))))
+  (testing "as an HTTP date"
+    (is (str/includes? (str/join (:advice (github-refusal 429 {"retry-after" "Tue, 01 Dec 2026 08:00:00 GMT"} nil)))
+                       "Wait until Tue, 01 Dec 2026 08:00:00 GMT"))))
+
+(deftest a-message-naming-the-secondary-limit-is-the-secondary-limit
+  (let [d (github-refusal 403 {"x-ratelimit-remaining" "4000"}
+                          "{\"message\":\"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\"}")]
+    (is (str/includes? (:summary d) "secondary rate limit"))
+    (is (some #(str/includes? % "You have exceeded a secondary rate limit") (:facts d)))
+    (is (str/includes? (str/join (:advice d)) "at least a minute"))))
+
+(deftest a-refusal-elsewhere-shows-what-the-server-said
+  (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :http-status :status 403 :stage :download
+                                           :url "https://example.org/a.tar.gz" :headers {} :body "Access denied"})
+                             {})]
+    (is (= "The request was refused with status 403." (:summary d)))
+    (is (some #{"The server said: Access denied"} (:facts d)))))
 
 (deftest tag-prefix-mismatches-suggest-a-prefix
   (is (= "mimir-" (diagnose/suggest-tag-prefix "mimir-3.2.3")))
