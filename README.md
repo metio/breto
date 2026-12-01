@@ -742,10 +742,6 @@ Versions compare by their runs of digits and letters, with numbers compared nume
 
 `breto env` and the shell hook act on a project only after `breto allow` in it, and again after any change to its project or group files; see [Allowing a project](#allowing-a-project). Run `breto allow --dir DIR` once in each project, and in each new checkout or worktree, after reviewing its files. `eval "$(breto env)"` in scripts needs the same, while the GitHub action (`--shell github`) needs nothing. A project file `:env` setting one of the refused variables, such as `LD_LIBRARY_PATH`, `GIT_SSH_COMMAND` or `EDITOR`, now fails to load; move the setting into a command's `:run`. A project above the home directory, or one reached through a directory that another user owns or others may write, is no longer found.
 
-### Zip archives (releases from 2026-11-30)
-
-Zip archives unpack symbolic links whose relative target stays inside the unpacked tree, as tar archives already did, and directory entries recorded with a file's mode, as goxz writes them. An entry may decode to 1000 times its compressed size instead of 100. Packages whose install failed for these reasons, such as qpdf, ghq, scan4all, and pandoc, gojq and vscodium on macOS, now install with `breto install` or `breto update`; nothing needs to change in a configuration. A link out of the tree, a backslash in a name and an entry written through a link still fail the install.
-
 ## Development
 
 The `.breto.edn` names the `metio/toolchains` groups that pin babashka and every lint tool CI runs. With that registry under `:extra-registries`, `breto env` links them into the project:
