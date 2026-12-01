@@ -106,7 +106,8 @@
 
 (defn- ok!
   "`response` to a GET of `url` once its wait is noted, or an :http-status
-  problem unless its status is 2xx."
+  problem unless its status is 2xx. The problem names the ::attempts
+  `retrying` made when it made more than one."
   [url {:keys [status headers body] :as response}]
   (log/debug "GET" url "->" status)
   (note-wait! url headers)
@@ -114,8 +115,94 @@
     (throw (ex-info (str "GET " url " returned " status)
                     (cond-> {:breto/problem :http-status :url url :status status
                              :headers (select-keys headers kept-headers)}
-                      (bytes? body) (assoc :body (body-excerpt body))))))
+                      (bytes? body) (assoc :body (body-excerpt body))
+                      (< 1 (long (::attempts response 1))) (assoc :attempts (::attempts response))))))
   response)
+
+(def max-attempts
+  "How often a request whose failure is likely temporary is sent before
+  breto gives up. On 2026-12-01 GitHub's release CDN answered requests from
+  CI runners for hours with the non-standard status 618 now and then, while
+  the same URLs answered 200 elsewhere. Three retries carry a request over
+  such a blip without hiding an outage for long."
+  4)
+
+(def ^:private first-retry-seconds
+  "The wait before the first retry, doubled before each further one, so all
+  retries of a request wait 2 + 4 + 8 = 14 s unless the host asks for more."
+  2)
+
+(def ^:private longest-retry-wait
+  "The longest Retry-After, in seconds, a failed request waits for before its
+  next attempt. A host asking for longer is down for longer than a run should
+  wait, so its answer stands as the failure."
+  60)
+
+(defn- server-error?
+  "Whether `status` is an error of the server's own, which the next request
+  may not meet. GitHub's CDN answers with statuses beyond 599 as well."
+  [status]
+  (>= (long status) 500))
+
+(defn- temporary?
+  "Whether the failure `data` of a request may pass when it is sent again: a
+  host that stalled, or a download that broke off after the host started
+  sending. A host that could not be reached at all is left alone, because
+  that is how a machine without network fails, and retrying would only
+  delay its answer. So is a request that ran into its deadline, which a
+  retry would spend again, and one that was interrupted."
+  [{:keys [received exception] :as data}]
+  (and (= :network (:breto/problem data))
+       (not (#{"timeout" "interrupted"} exception))
+       (or (= "idle-timeout" exception)
+           (pos? (long (or received 0))))))
+
+(defn- retry-wait
+  "Seconds to wait before attempt `n` + 1 after attempt `n` answered
+  `headers`: the backoff for `n`, or the longer wait the headers name, or
+  nil when they name a wait beyond `longest-retry-wait`."
+  [n headers]
+  (let [asked (if headers (rate-wait headers (now)) 0)
+        backoff (* first-retry-seconds (bit-shift-left 1 (dec (long n))))]
+    (when (<= asked longest-retry-wait)
+      (max backoff asked))))
+
+(defn- sleep-seconds!
+  "Waits `seconds`."
+  [seconds]
+  (Thread/sleep (* 1000 (long seconds))))
+
+(defn- retrying
+  "The response of `attempt`, a function of no arguments sending one
+  `method` request for `url`, sent again with `sleep!` (seconds) between the
+  attempts while its status is a server error or its failure is
+  `temporary?`, at most `max-attempts` times in all. The response carries
+  the ::attempts made; a failure rethrown after more than one attempt names
+  them as :attempts."
+  [method url sleep! attempt]
+  (loop [n 1]
+    (let [[response failure] (try [(attempt) nil]
+                                  (catch clojure.lang.ExceptionInfo e [nil e]))
+          wait (when (< n (long max-attempts))
+                 (cond
+                   failure (when (temporary? (ex-data failure)) (retry-wait n nil))
+                   (server-error? (:status response)) (retry-wait n (:headers response))))]
+      (if wait
+        (do (log/debug method url (if failure (ex-message failure) (str "-> " (:status response)))
+                       "; attempt" (inc n) "of" max-attempts "in" wait "s")
+            (sleep! wait)
+            (recur (inc n)))
+        (cond
+          (nil? failure) (assoc response ::attempts n)
+          (= 1 n) (throw failure)
+          :else (throw (ex-info (ex-message failure) (assoc (ex-data failure) :attempts n)
+                                (ex-cause failure))))))))
+
+(defn- retry-options
+  "`opts` split into the options for briko.http and the sleep! between
+  attempts, which tests pass as ::sleep! to skip the waits."
+  [opts]
+  [(dissoc opts ::sleep!) (or (::sleep! opts) sleep-seconds!)])
 
 (defn- refused!
   "Rethrows the briko.http refusal `e` of a `method` request for `url` as a
@@ -151,22 +238,27 @@
     (update response :headers update-vals first)))
 
 (defn exists?
-  "Whether `url` answers a HEAD request with success, after redirects.
-  `opts` go to briko.http over the bounds of a lookup: a :transport, or a
-  bound a caller narrows."
+  "Whether `url` answers a HEAD request with success, after redirects and
+  after the retries `retrying` makes for a server error. `opts` go to
+  briko.http over the bounds of a lookup: a :transport, or a bound a caller
+  narrows."
   ([url] (exists? url nil))
   ([url opts]
-   (let [{:keys [status headers]} (lookup :head url {} (merge lookup-options opts))]
+   (let [[opts sleep!] (retry-options opts)
+         {:keys [status headers]} (retrying "HEAD" url sleep! #(lookup :head url {} (merge lookup-options opts)))]
      (log/debug "HEAD" url "->" status)
      (note-wait! url headers)
      (<= 200 status 299))))
 
 (defn get-text
-  "The body of a successful GET of `url` with `headers`, as UTF-8 text.
-  `opts` go to briko.http over the bounds of a lookup, as in `exists?`."
+  "The body of a successful GET of `url` with `headers`, as UTF-8 text,
+  retried as `retrying` says when the first attempts fail. `opts` go to
+  briko.http over the bounds of a lookup, as in `exists?`."
   ([url headers] (get-text url headers nil))
   ([url headers opts]
-   (String. ^bytes (:body (ok! url (lookup :get url headers (merge lookup-options opts)))) StandardCharsets/UTF_8)))
+   (let [[opts sleep!] (retry-options opts)]
+     (String. ^bytes (:body (ok! url (retrying "GET" url sleep! #(lookup :get url headers (merge lookup-options opts)))))
+              StandardCharsets/UTF_8))))
 
 (def max-download-bytes
   "The largest release asset a download writes. The largest asset of a
@@ -227,25 +319,29 @@
   the expected total, when the server states one. `dest` is replaced only by
   a complete body of a 2xx answer: a body shorter than its stated length,
   over `max-download-bytes`, stalled or past the deadline leaves `dest` as
-  it was, so an unverified install never keeps a truncated file. `opts` go
-  to briko.http over the bounds of a download: a :transport, or a bound a
-  caller narrows."
+  it was, so an unverified install never keeps a truncated file. A server
+  error, a stall or a body that broke off is retried as `retrying` says;
+  each attempt stages its own file. `opts` go to briko.http over the bounds
+  of a download: a :transport, or a bound a caller narrows."
   ([url dest] (download! url dest nil nil))
   ([url dest on-bytes] (download! url dest on-bytes nil))
   ([url dest on-bytes opts]
-   (let [progress (volatile! [0 nil])
-         track (fn [done size]
-                 (vreset! progress [done size])
-                 (when on-bytes (on-bytes done size)))
-         response (try
-                    (http/request :get url (assoc (merge download-options opts)
-                                                  :headers {"User-Agent" "breto" "Accept-Encoding" "identity"}
-                                                  :as {:file (str dest) :fsync? false :on-progress track}))
-                    (catch clojure.lang.ExceptionInfo e
-                      (if (http/refusal? e)
-                        (download-refused! url dest e @progress)
-                        (throw e))))]
-     (ok! url (update response :headers update-vals first))
+   (let [[opts sleep!] (retry-options opts)
+         attempt (fn []
+                   (let [progress (volatile! [0 nil])
+                         track (fn [done size]
+                                 (vreset! progress [done size])
+                                 (when on-bytes (on-bytes done size)))]
+                     (try
+                       (-> (http/request :get url (assoc (merge download-options opts)
+                                                         :headers {"User-Agent" "breto" "Accept-Encoding" "identity"}
+                                                         :as {:file (str dest) :fsync? false :on-progress track}))
+                           (update :headers update-vals first))
+                       (catch clojure.lang.ExceptionInfo e
+                         (if (http/refusal? e)
+                           (download-refused! url dest e @progress)
+                           (throw e))))))]
+     (ok! url (retrying "GET" url sleep! attempt))
      nil)))
 
 (defn client

@@ -104,6 +104,8 @@ breto reads the file given with `--config`, else the one `BRETO_CONFIG` names, e
 
 breto also reads the rate-limit headers of every response. When a host has no requests left (`x-ratelimit-remaining: 0`) or sends `retry-after` (in seconds or as an HTTP date), the next package waits until that host accepts requests again, or for `:delay` if that applies and is longer. A package refused by a rate limit that names a wait is retried once after it.
 
+A request a server answers with an error of its own (status 500 or above, including the non-standard statuses GitHub's release CDN sometimes sends), that stalls, or whose download breaks off after the server started sending is sent up to four times in all. The retries wait 2, 4 and 8 seconds, or as long as the server's `retry-after` asks if that is longer; a server asking for more than a minute gets no retry. A host that cannot be reached at all, or a request that ran into its deadline, is not retried. When the last attempt fails too, the report says how often the request was sent.
+
 Configure `:token-command`, or set `GITHUB_TOKEN` or `GH_TOKEN`, to raise GitHub's API limit from 60 requests an hour. breto calls the API once for each download it verifies and once for each lookup of a rolling release. An organisation with an IP allow list refuses a token sent from an address outside the list, even for its public repositories; breto then repeats that request once without the token, under the anonymous limit.
 
 ## Commands
