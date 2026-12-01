@@ -173,6 +173,13 @@
                (conj "If the new name only applies from this version on, keep the old :asset for older versions in a :history entry."
                      (str "Compare against the release page: https://github.com/" (or repo "OWNER/REPO") "/releases/tag/" tag)))}))
 
+(defn- attempt-facts
+  "The fact naming how often a request was sent, when it was sent more than
+  once."
+  [{:keys [attempts]}]
+  (when (and attempts (< 1 attempts))
+    [(str "breto sent the request " attempts " times, waiting longer before each retry, and every attempt failed.")]))
+
 (defn- http-explanation [{:keys [status url stage asset tag version] :as data} probes]
   (let [repo (github-repo data)]
     (cond
@@ -213,7 +220,7 @@
 
       (>= (or status 0) 500)
       {:summary "The server answered with an error of its own; this is usually temporary."
-       :facts [(str "GET " url " returned " status)]
+       :facts (into [(str "GET " url " returned " status)] (attempt-facts data))
        :advice ["Nothing to change locally. The next scheduled run retries."
                 "If it persists for days, check the project's status page or issue tracker."]}
 
@@ -269,20 +276,20 @@
 (defn- duration [ms]
   (if (zero? (mod ms 1000)) (str (quot ms 1000) " s") (str ms " ms")))
 
-(defmethod explain :network [{:keys [url exception received expected limit]} _]
+(defmethod explain :network [{:keys [url exception received expected limit] :as data} _]
   (cond
     (= "idle-timeout" exception)
     {:summary (str "The server sent nothing for " (if limit (duration limit) "too long")
                    (when (and received (pos? received))
                      (str " after " received (when expected (str " of " expected)) " bytes"))
                    ", so breto gave up on the stalled connection.")
-     :facts [(str "GET " url " failed with " exception)]
+     :facts (into [(str "GET " url " failed with " exception)] (attempt-facts data))
      :advice ["Run the command again; nothing was installed from the stalled transfer."
               "If it keeps stalling, the server or a proxy on the way holds connections open without sending; try again later or from another network."]}
 
     received
     {:summary (str "The download broke off after " received (when expected (str " of " expected)) " bytes.")
-     :facts [(str "GET " url " failed with " exception)]
+     :facts (into [(str "GET " url " failed with " exception)] (attempt-facts data))
      :advice ["Run the command again; nothing was installed from the partial download."
               "If it keeps breaking off, check for a proxy or a flaky link, or raise :delay to spread the traffic."]}
 

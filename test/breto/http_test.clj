@@ -96,6 +96,10 @@
   [f]
   (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))
 
+(def ^:private no-wait
+  "Options that skip the waits between the attempts of a request."
+  {::http/sleep! (fn [_])})
+
 (def ^:private asset-url "https://downloads.test/asset.tar.gz")
 
 (def ^:private document-url "https://api.test/v")
@@ -361,7 +365,7 @@
     (with-raw-server (fn [_ out]
                        (write-ascii out "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabcd"))
       (fn [a]
-        (let [data (problem-of #(http/download! (str a "/asset") dest))]
+        (let [data (problem-of #(http/download! (str a "/asset") dest nil no-wait))]
           (is (= :network (:breto/problem data)))
           (is (= 4 (:received data)))
           (is (= 10 (:expected data)))
@@ -406,7 +410,7 @@
     (with-raw-server (fn [_ out]
                        (write-ascii out "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabcd"))
       (fn [a]
-        (is (= :network (:breto/problem (problem-of #(http/download! (str a "/asset") dest)))))
+        (is (= :network (:breto/problem (problem-of #(http/download! (str a "/asset") dest nil no-wait)))))
         (is (= "earlier" (slurp dest)))
         (is (= ["asset.tar.gz"] (map (comp str fs/file-name) (fs/list-dir (fs/parent dest))))
             "no staged file is left beside the target")))))
@@ -492,7 +496,7 @@
 (deftest a-download-stalled-mid-body-is-refused-as-stalled-and-leaves-the-target-as-it-was
   (let [dest (target-holding "earlier")
         t (answering {:headers {"content-length" "10"} :body (fake/partial-body "ab" ::bhttp/idle-timeout)})
-        data (problem-of #(http/download! asset-url dest nil {:transport t}))]
+        data (problem-of #(http/download! asset-url dest nil (assoc no-wait :transport t)))]
     (is (= :network (:breto/problem data)))
     (is (= "idle-timeout" (:exception data)))
     (is (= 60000 (:limit data)) "breto's own idle bound")
@@ -505,7 +509,7 @@
 
 (deftest a-download-whose-server-sends-no-headers-is-refused-as-stalled
   (let [dest (target-holding "earlier")
-        data (problem-of #(http/download! asset-url dest nil {:transport (answering (fake/timed-out))}))]
+        data (problem-of #(http/download! asset-url dest nil (assoc no-wait :transport (answering (fake/timed-out)))))]
     (is (= :network (:breto/problem data)))
     (is (= "idle-timeout" (:exception data)) "the idle bound is shorter than the deadline")
     (is (nil? (:received data)))
@@ -520,13 +524,13 @@
 
 (deftest a-lookup-stalled-mid-body-is-refused-as-stalled
   (let [t (answering {:headers {"content-length" "10"} :body (fake/partial-body "ab" ::bhttp/idle-timeout)})
-        data (problem-of #(http/get-text document-url {} {:transport t}))]
+        data (problem-of #(http/get-text document-url {} (assoc no-wait :transport t)))]
     (is (= :network (:breto/problem data)))
     (is (= "idle-timeout" (:exception data)))
     (is (= 30000 (:limit data)) "breto's own idle bound")))
 
 (deftest a-lookup-whose-server-sends-no-headers-is-refused-as-stalled
-  (let [data (problem-of #(http/get-text document-url {} {:transport (answering (fake/timed-out))}))]
+  (let [data (problem-of #(http/get-text document-url {} (assoc no-wait :transport (answering (fake/timed-out)))))]
     (is (= "idle-timeout" (:exception data)))
     (is (= 30000 (:limit data)))))
 
@@ -624,3 +628,105 @@
   (is (< (* 4 1664140391) http/max-download-bytes))
   (is (< (long Integer/MAX_VALUE) http/max-download-bytes)
       "an asset may be larger than a byte array can hold"))
+
+(defn- answering-in-turn
+  "A handler answering the requests it receives with `responses` in order,
+  repeating the last one, and counting them in `seen`."
+  [seen responses]
+  (fn [_]
+    (let [n (swap! seen inc)]
+      (nth responses (min (dec n) (dec (count responses)))))))
+
+(defn- recording-waits
+  "Options that record each wait between attempts in `waits` instead of
+  sleeping."
+  [waits]
+  {::http/sleep! #(swap! waits conj %)})
+
+(deftest server-errors-are-retried-until-an-answer-succeeds
+  (testing "a lookup"
+    (let [seen (atom 0) waits (atom [])]
+      (with-servers [(answering-in-turn seen [{:status 618} {:status 618} {:status 200 :body "found"}])]
+        (fn [a]
+          (is (= "found" (http/get-text (str a "/v") {} (recording-waits waits))))
+          (is (= 3 @seen))
+          (is (= [2 4] @waits) "the wait doubles from 2 s")))))
+  (testing "a download"
+    (let [seen (atom 0) waits (atom [])
+          dest (target-holding "earlier")]
+      (with-servers [(answering-in-turn seen [{:status 618 :body "error page"} {:status 502} {:status 200 :body "asset"}])]
+        (fn [a]
+          (http/download! (str a "/asset") dest nil (recording-waits waits))
+          (is (= 3 @seen))
+          (is (= "asset" (slurp dest)))
+          (is (empty? (staged-files dest)) "no staged file of a failed attempt is left"))))))
+
+(deftest a-server-error-that-persists-fails-after-the-bounded-attempts
+  (let [seen (atom 0) waits (atom [])
+        dest (target-holding "earlier")]
+    (with-servers [(answering-in-turn seen [{:status 503 :body "unavailable"}])]
+      (fn [a]
+        (let [data (problem-of #(http/download! (str a "/asset") dest nil (recording-waits waits)))
+              explained (diagnose/diagnose (ex-info "x" data) {})]
+          (is (= http/max-attempts @seen))
+          (is (= [2 4 8] @waits))
+          (is (= :http-status (:breto/problem data)))
+          (is (= 503 (:status data)))
+          (is (= http/max-attempts (:attempts data)))
+          (is (= "earlier" (slurp dest)) "the target stays as it was")
+          (is (re-find #"usually temporary" (:summary explained)))
+          (is (some #(re-find #"sent the request 4 times" %) (:facts explained))))))))
+
+(deftest client-errors-are-not-retried
+  (let [seen (atom 0) waits (atom [])]
+    (with-servers [(answering-in-turn seen [{:status 404} {:status 200 :body "late"}])]
+      (fn [a]
+        (let [data (problem-of #(http/get-text (str a "/v") {} (recording-waits waits)))]
+          (is (= 404 (:status data)))
+          (is (nil? (:attempts data)) "a single attempt is not named")
+          (is (= 1 @seen))
+          (is (empty? @waits)))))))
+
+(deftest a-retry-waits-as-long-as-the-server-asks-within-a-minute
+  (testing "a Retry-After longer than the backoff"
+    (let [seen (atom 0) waits (atom [])]
+      (with-servers [(answering-in-turn seen [{:status 503 :headers {"Retry-After" "30"}} {:status 200 :body "ok"}])]
+        (fn [a]
+          (is (= "ok" (http/get-text (str a "/v") {} (recording-waits waits))))
+          (is (= [30] @waits))))))
+  (testing "a Retry-After beyond a minute ends the attempts"
+    (let [seen (atom 0) waits (atom [])]
+      (with-servers [(answering-in-turn seen [{:status 503 :headers {"Retry-After" "3600"}} {:status 200 :body "ok"}])]
+        (fn [a]
+          (is (= 503 (:status (problem-of #(http/get-text (str a "/v") {} (recording-waits waits))))))
+          (is (= 1 @seen))
+          (is (empty? @waits)))))))
+
+(deftest a-download-that-broke-off-is-retried
+  (let [seen (atom 0) waits (atom [])
+        dest (target-holding "earlier")]
+    (with-raw-server (fn [_ out]
+                       (write-ascii out (if (= 1 (swap! seen inc))
+                                          "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabcd"
+                                          "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabcdefghij")))
+      (fn [a]
+        (http/download! (str a "/asset") dest nil (recording-waits waits))
+        (is (= 2 @seen))
+        (is (= [2] @waits))
+        (is (= "abcdefghij" (slurp dest)))))))
+
+(deftest unreachable-hosts-and-deadlines-are-not-retried
+  (let [waits (atom [])
+        port (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s))]
+    (is (= :network (:breto/problem (problem-of #(http/get-text (str "http://127.0.0.1:" port "/v") {} (recording-waits waits))))))
+    (let [t (answering {:headers {"content-length" "4"} :body (fake/partial-body "ab" ::bhttp/timeout)})
+          data (problem-of #(http/download! asset-url (target-holding "earlier") nil (assoc (recording-waits waits) :transport t)))]
+      (is (= "timeout" (:exception data))))
+    (is (empty? @waits))))
+
+(deftest existence-checks-retry-server-errors
+  (let [seen (atom 0) waits (atom [])]
+    (with-servers [(answering-in-turn seen [{:status 500} {:status 200}])]
+      (fn [a]
+        (is (http/exists? (str a "/asset") (recording-waits waits)))
+        (is (= 2 @seen))))))
