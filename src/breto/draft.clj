@@ -214,7 +214,7 @@
       cosign-signature?
       (update :notes conj "the release has cosign .sig and certificate files; breto verifies only sigstore bundles, so they are not used")
       gpg?
-      (update :notes conj "the release has GPG signatures; breto does not verify GPG, so they are not used")
+      (update :notes conj "the release has OpenPGP signatures; to check them, pin the signer's key as :signature {:openpgp {:fingerprint … :key …} :bundle …}, since the release listing does not name the key")
       (empty? methods)
       (update :notes conj "nothing can verify the downloads: no checksum file, no signature and no GitHub digest; breto refuses to install them unless the definition says :verify false"))))
 

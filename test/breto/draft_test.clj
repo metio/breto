@@ -170,7 +170,9 @@
         (is (= [:none] (:methods v)))
         (is (some #(str/includes? % ":verify false") (:notes v)))))
     (testing "a GPG signature beside the asset"
-      (is (= [:gpg] (:methods (draft/verification (conj plain {:name "tool-linux-amd64.asc"}) ["tool-linux-amd64"] ctx)))))
+      (let [v (draft/verification (conj plain {:name "tool-linux-amd64.asc"}) ["tool-linux-amd64"] ctx)]
+        (is (= [:gpg] (:methods v)))
+        (is (some #(str/includes? % ":signature {:openpgp") (:notes v)))))
     (testing "a signature without a certificate is GPG, with one it is cosign"
       (is (= [:gpg] (:methods (draft/verification (conj plain {:name "tool-linux-amd64.sig"}) ["tool-linux-amd64"] ctx))))
       (is (= [:cosign-signature]
