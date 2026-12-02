@@ -1,0 +1,11 @@
+{
+  "full_name": "kubernetes-sigs/kind",
+  "name": "kind",
+  "description": "Kubernetes IN Docker - local clusters for testing Kubernetes",
+  "archived": false,
+  "license": {
+    "key": "apache-2.0",
+    "name": "Apache License 2.0",
+    "spdx_id": "Apache-2.0"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "full_name": "BurntSushi/ripgrep",
+  "name": "ripgrep",
+  "description": "ripgrep recursively searches directories for a regex pattern while respecting your gitignore",
+  "archived": false,
+  "license": {
+    "key": "unlicense",
+    "name": "The Unlicense",
+    "spdx_id": "Unlicense"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "full_name": "sigstore/cosign",
+  "name": "cosign",
+  "description": "Code signing and transparency for containers and binaries",
+  "archived": false,
+  "license": {
+    "key": "apache-2.0",
+    "name": "Apache License 2.0",
+    "spdx_id": "Apache-2.0"
+  }
+}

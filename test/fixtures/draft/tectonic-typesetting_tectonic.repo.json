@@ -1,0 +1,11 @@
+{
+  "full_name": "tectonic-typesetting/tectonic",
+  "name": "tectonic",
+  "description": "A modernized, complete, self-contained TeX/LaTeX engine, powered by XeTeX and TeXLive.",
+  "archived": false,
+  "license": {
+    "key": "other",
+    "name": "Other",
+    "spdx_id": "NOASSERTION"
+  }
+}
