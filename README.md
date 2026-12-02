@@ -132,6 +132,7 @@ Configure `:token-command`, or set `GITHUB_TOKEN` or `GH_TOKEN`, to raise GitHub
 | `breto sync [--dry-run]` | Makes the store match `:lockfile`: installs and activates each locked version, refusing a download whose hash differs from the locked one, and uninstalls every package the lock file does not list and no project uses. `--dry-run` lists the changes. |
 | `breto lock DIR [--check]` | Writes `DIR/breto.lock` with the hash of every version the groups defined in the registry directory DIR pin; see [Registry lock files](#registry-lock-files). `--check` exits 1 when the file is out of date instead of writing it. |
 | `breto validate DIR` | Checks every definition and group in the registry directory DIR on every platform without downloading anything: each file must be valid EDN, each definition valid and its release rendered at a sample version fetched over https with its commands inside the install directory, and each group valid. Exits 1 on any problem, for the CI of a registry. |
+| `breto draft OWNER/REPO [--name NAME] [--out FILE] [--dir DIR] [--no-inspect]` | Prints a draft definition of the GitHub repository's package from its latest release, or writes it to a new FILE; see [Drafting a definition](#drafting-a-definition). Refuses a package that DIR, the directory of FILE or a configured registry defines already. |
 | `breto info PKG` | The package definition after defaults are applied. |
 | `breto report [COMMAND...] [--brief]` | The report of the last run of each command, or of the named ones. `--brief` prints only the latest of them in a few lines of at most 100 characters: when it ran, its counts, and the first three failures with their diagnosis. |
 | `breto doctor` | Checks tools, directories, configuration, store, commands that several installed packages provide, GitHub API quota and the last runs. |
@@ -472,6 +473,22 @@ A tool that ships support files next to its binary uses the tree layout, and `:l
  :links {"~/.config/helix/runtime" "runtime"}
  :platforms {"linux-x86_64" {:asset "helix-{version}-x86_64-linux.tar.xz"}}}
 ```
+
+### Drafting a definition
+
+`breto draft OWNER/REPO` reads the repository and its latest release from the GitHub API and prints a definition to review, in the layout of metio's registry:
+
+```sh
+breto draft tectonic-typesetting/tectonic --out ~/packages/tectonic.edn
+```
+
+- **Assets**: for linux and darwin on x86_64 and aarch64, the asset whose name says the operating system and the architecture (`amd64`, `x64`, `arm64`, `apple`, `macos` and similar spellings count). Checksums, signatures, bills of materials, documents and installers such as `.deb`, `.rpm`, `.msi` and `.dmg` are never taken. Among several fitting assets the plain build is preferred over a variant (`cosign-linux-amd64` over `cosign-linux-pivkey-pkcs11key-amd64`), an architecture-specific macOS build over a universal one, a musl build over a glibc one, and a tar archive over a bare binary over a zip. When two assets still tie, or none fits, the platform is left out and a TODO comment names the candidates. The version in an asset name becomes `{version}`, and the text before the version in the tag becomes `:tag-prefix`.
+- **Commands**: each chosen tar or zip archive of at most 128 MiB is downloaded, checked against GitHub's digest when there is one, and unpacked into a temporary directory within the limits of an install, which is deleted afterwards. Nothing in it is run. The executable file named like the package, or else the only executable, becomes `:bins`; when there are several, the TODO lists them. `--no-inspect` downloads nothing and leaves a TODO on every archive.
+- **License**: the SPDX id GitHub reports, as a comment. GitHub's `NOASSERTION` becomes a TODO to read the license file.
+- **Verification**: the comment `Verification found:` lists what the release offers, strongest first: `:cosign-bundle`, `:cosign-signature`, `:gpg`, `:checksum` and `:github-digest`, or `:none`. A checksum file beside each asset or for the whole release becomes `:checksum`. A sigstore bundle is written as a commented `:signature` with TODOs, because its signer identity and issuer are not in the release listing. breto verifies neither GPG signatures nor cosign `.sig` files, and says so in a TODO.
+- **Test**: `{:args ["<command>" "--version"] :expect "{version}"}`, which `breto test` runs in a registry's CI.
+
+The draft must pass `breto validate`, or draft fails. `--name` overrides the package name, which is the repository name in lower case by default. Before asking GitHub, draft refuses a name or a repository that a definition in `--dir`, in the directory of `--out` or in a configured registry has already, so a package is never defined twice.
 
 ### Sources
 

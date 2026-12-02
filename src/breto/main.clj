@@ -80,6 +80,13 @@ Commands:
                             with the content they hold now, so env and the hook act on it
   deny [--dir DIR]          deny them as they are now, so the hook leaves the project alone
                             without asking until they change
+  draft OWNER/REPO          print a draft definition of the GitHub repository's package from its
+                            latest release: the asset of each platform, the command inside each
+                            archive, the license, what verifies a download and a version test,
+                            with a TODO for whatever it could not decide; --name NAME names the
+                            package, --out FILE writes it to a new file, --no-inspect downloads
+                            no archive; refuses a package that --dir DIR, the directory of
+                            --out or a configured registry defines already
   info PKG                  the resolved package definition
   report [COMMAND...]       the reports of the last run of each command;
                             --brief prints the latest in a few lines, for notifications
@@ -119,6 +126,7 @@ Every failure is explained with what to do; --debug adds each request and stack 
    "sync" commands/sync-store
    "lock" commands/lock
    "validate" commands/validate
+   "draft" commands/draft
    "test" commands/test-packages})
 
 (defn network
@@ -292,9 +300,9 @@ Every failure is explained with what to do; --debug adds each request and stack 
                    {:name :keep :coerce :long}
                    {:name :delay :coerce :long}]
                   (concat (for [switch [:verify :force :dry-run :all :previous :locked :brief :wait :install
-                                        :check :enter :clear :yes]]
+                                        :check :enter :clear :yes :inspect]]
                             {:name switch :coerce :boolean})
-                          (for [valued [:dir :config :platform :platforms :query :shell :only]]
+                          (for [valued [:dir :config :platform :platforms :query :shell :only :name :out]]
                             {:name valued})))})
 
 (defn parse

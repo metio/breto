@@ -345,6 +345,24 @@
    :facts [(str "GET " url " returned no tag_name")]
    :advice ["Open the URL to see what the server returns; the project may have changed how it publishes releases."]})
 
+(defmethod explain :no-github-release [{:keys [repo]} _]
+  {:summary (str repo " has no published release on GitHub.")
+   :facts [(str "GET https://api.github.com/repos/" repo "/releases/latest returned 404; GitHub leaves pre-releases and drafts out of it.")]
+   :advice ["breto draft reads the assets of a release; a project publishing only tags or pre-releases needs a definition written by hand."]})
+
+(defmethod explain :already-defined [{:keys [package file by repo]} _]
+  {:summary (str "breto draft adds no second definition of a package a registry has.")
+   :facts [(if (= :source by)
+             (str "That definition installs " repo " under the name " package ".")
+             (str "A definition named " package " exists."))]
+   :advice [(str "Change that definition instead of adding another one; breto info " package " shows it.")
+            "Pass --name to draft the package under another name only if it is a different program."]})
+
+(defmethod explain :no-matching-assets [{:keys [repo tag assets todos]} _]
+  {:summary (str "No asset of " repo " " tag " names linux or darwin with x86_64 or aarch64.")
+   :facts (into [(str "Its assets: " (str/join ", " assets))] todos)
+   :advice ["If the project ships builds under other names, write the definition by hand with its :platforms."]})
+
 (defmethod explain :rolling-no-match [{:keys [repo tag asset]} probes]
   (let [names (map :name (probe probes :assets repo tag))]
     {:summary (str "No asset in the rolling release " tag " matches " asset ".")

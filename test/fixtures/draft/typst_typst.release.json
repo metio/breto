@@ -1,0 +1,63 @@
+{
+  "tag_name": "v0.15.1",
+  "name": "Version 0.15.1 (July 17, 2026)",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-07-17T11:12:06Z",
+  "assets": [
+    {
+      "name": "typst-aarch64-apple-darwin.tar.xz",
+      "size": 14438168,
+      "digest": "sha256:48f62ed034aa3a7978309579ac6ca00045e2ef0da73114e8af27cfd8e74dc05a",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz"
+    },
+    {
+      "name": "typst-aarch64-pc-windows-msvc.zip",
+      "size": 21246627,
+      "digest": "sha256:4ab28e1b71ec3184d38d580ab797f499b6770d952b6b19167be5cea5c2662e14",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-pc-windows-msvc.zip"
+    },
+    {
+      "name": "typst-aarch64-unknown-linux-musl.tar.xz",
+      "size": 16216812,
+      "digest": "sha256:5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-unknown-linux-musl.tar.xz"
+    },
+    {
+      "name": "typst-armv7-unknown-linux-musleabi.tar.xz",
+      "size": 16243656,
+      "digest": "sha256:44986312e557b9ac0f2c71d5d5156c0ad93b2da374d54c859d6c0c7c0b73709f",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-armv7-unknown-linux-musleabi.tar.xz"
+    },
+    {
+      "name": "typst-documentation.pdf",
+      "size": 27244130,
+      "digest": "sha256:0fc3f257c71559bb455e1ef3b015d2588e6e16b1ad218029d0182ca5e89cb03d",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-documentation.pdf"
+    },
+    {
+      "name": "typst-riscv64gc-unknown-linux-gnu.tar.xz",
+      "size": 17109888,
+      "digest": "sha256:ec735f732c6a9940c4ef08223b50404396537ad34713eb883ef3bb310b396e5a",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-riscv64gc-unknown-linux-gnu.tar.xz"
+    },
+    {
+      "name": "typst-x86_64-apple-darwin.tar.xz",
+      "size": 15635600,
+      "digest": "sha256:7f9fdd9584866245de9a79e0add8f9236fae6f40a8a45e2c4771ccc14db4e0fa",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-apple-darwin.tar.xz"
+    },
+    {
+      "name": "typst-x86_64-pc-windows-msvc.zip",
+      "size": 22463684,
+      "digest": "sha256:19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip"
+    },
+    {
+      "name": "typst-x86_64-unknown-linux-musl.tar.xz",
+      "size": 17462992,
+      "digest": "sha256:a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c",
+      "browser_download_url": "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz"
+    }
+  ]
+}

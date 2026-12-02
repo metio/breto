@@ -8,10 +8,15 @@
   :sleep-second!, so a test can run any command without network or waits."
   (:refer-clojure :exclude [update])
   (:require [babashka.fs :as fs]
+            [breto.archive :as archive]
             [breto.batch :as batch]
             [breto.check :as check]
+            [breto.checksum :as checksum]
             [breto.doctor :as doctor]
+            [breto.draft :as draft]
+            [breto.edn-text :as edn-text]
             [breto.env :as env]
+            [breto.github :as github]
             [breto.hooks :as hooks]
             [breto.inputs :as inputs]
             [breto.install :as install]
@@ -1147,6 +1152,138 @@
     (if (seq problems)
       (do (println (str "[FAIL] " dir ": " (count problems) " problems in " files " files")) 1)
       (do (println (str "[OK] " dir ": " files " files are valid")) 0))))
+
+(def ^:private inspect-cap
+  "The largest archive breto draft downloads to find the command inside it.
+  The builds a draft picked on 2026-12-02 were at most 23 MB (tectonic's
+  darwin tar.gz); a larger archive is left to the reviewer."
+  (* 128 1024 1024))
+
+(defn- executables
+  "The relative paths of the executable regular files in the archive `file`
+  named `asset`, unpacked through breto.archive within its limits into a
+  scratch directory that is deleted afterwards. Nothing in it runs."
+  [file asset]
+  (let [scratch (fs/create-temp-dir {:prefix "breto-draft-"})
+        tree (fs/path scratch "tree")]
+    (try
+      (archive/unpack! file (package/archive-type asset) asset tree 0)
+      (->> (fs/glob tree "**" {:hidden true})
+           (filter #(and (fs/regular-file? % {:nofollow-links true}) (fs/executable? %)))
+           (map #(str (fs/relativize tree %)))
+           sort
+           vec)
+      (finally (sealed/delete-tree! scratch)))))
+
+(defn- listing!
+  "What inspecting the release asset `asset` of `repo` at `tag` found: the
+  {:executables [...]} of an archive no larger than `inspect-cap`, checked
+  against GitHub's digest when it has one, or the {:skipped reason} it was
+  not inspected for."
+  [io opts repo tag {:keys [name size digest]}]
+  (cond
+    (false? (:inspect opts)) {:skipped "--no-inspect"}
+    (not (and (number? size) (<= size inspect-cap)))
+    {:skipped (str "it is larger than " (quot inspect-cap (* 1024 1024)) " MiB")}
+    :else
+    (let [scratch (fs/create-temp-dir {:prefix "breto-draft-"})
+          file (str (fs/path scratch name))
+          url (str "https://github.com/" repo "/releases/download/" tag "/" name)]
+      (try
+        (binding [*out* *err*]
+          (println (str "inspecting " name " (" (quot size 1024) " KiB)")))
+        ((:download! io) url file)
+        (let [expected (when (str/starts-with? (str digest) "sha256:") (subs digest (count "sha256:")))]
+          (if (and expected (not= expected (checksum/digest "SHA-256" file)))
+            {:skipped "the download does not match GitHub's digest"}
+            {:executables (executables file name)}))
+        (catch clojure.lang.ExceptionInfo e
+          {:skipped (ex-message e)})
+        (finally (sealed/delete-tree! scratch))))))
+
+(defn- known-definitions
+  "Every definition a draft must not duplicate, each {:name :source :file}:
+  the .edn files of the registry directory `dir`, then the definitions of
+  the loaded registries."
+  [registry dir]
+  (concat (when (and dir (fs/directory? dir))
+            (for [file (sort (fs/glob dir "*.edn"))
+                  :let [name (str (fs/strip-ext (fs/file-name file)))]
+                  :when (not (registry/group-name? name))]
+              {:name name :file (str file)
+               :source (try (:source (edn-text/read-file (str file))) (catch Exception _ nil))}))
+          (for [[name pkg] (sort-by key registry)]
+            {:name name :source (:source pkg) :file "a configured registry"})))
+
+(defn- latest-release
+  "The API answer for the latest release of `repo`. GitHub answers 404 for
+  a repository without a published release, pre-releases and drafts aside."
+  [io repo]
+  (try (github/api-json io (str "https://api.github.com/repos/" repo "/releases/latest"))
+       (catch clojure.lang.ExceptionInfo e
+         (if (= 404 (:status (ex-data e)))
+           (throw (ex-info (str repo " has no published release")
+                           {:breto/problem :no-github-release :repo repo} e))
+           (throw e)))))
+
+(defn- draft-problems
+  "What breto validate reports about the definition `text` of `package`,
+  read from a scratch registry directory holding only it."
+  [package text]
+  (let [scratch (fs/create-temp-dir {:prefix "breto-draft-"})]
+    (try (spit (str (fs/path scratch (str package ".edn"))) text)
+         (registry/validate (str scratch))
+         (finally (sealed/delete-tree! scratch)))))
+
+(defn draft
+  "Drafts the definition of the package of the GitHub repository OWNER/REPO
+  from its latest release and prints it, or writes it to --out. It refuses
+  a package that --dir, the directory of --out or a configured registry
+  already defines, by name or by its repository."
+  [{:keys [registry opts io]} [repo & more]]
+  (when (or (nil? repo) (seq more) (not (re-matches #"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+" repo)))
+    (throw (ex-info "draft needs one GitHub repository, as OWNER/REPO" {:breto/problem :usage})))
+  (let [out (:out opts)
+        dir (or (:dir opts) (some-> out fs/absolutize fs/parent str))
+        package (or (:name opts) (draft/package-name repo))]
+    (when-not (re-matches #"[a-z0-9][a-z0-9._+-]*" package)
+      (throw (ex-info (str "draft names the package " (pr-str package) "; pass --name with lower-case letters, digits, . _ + or -")
+                      {:breto/problem :usage})))
+    (when (and out (fs/exists? out {:nofollow-links true}))
+      (throw (ex-info (str out " exists already; draft writes only a new file") {:breto/problem :usage})))
+    (when-let [found (draft/existing (known-definitions registry dir) package repo)]
+      (throw (ex-info (str (:name found) " is defined already, in " (:file found))
+                      {:breto/problem :already-defined :package (:name found) :file (:file found)
+                       :by (:by found) :repo repo})))
+    (let [info (github/repo-info io repo)
+          repo-name (or (:full_name info) repo)
+          _ (when (not= (str/lower-case repo-name) (str/lower-case repo))
+              (when-let [found (draft/existing (known-definitions registry dir) package repo-name)]
+                (throw (ex-info (str (:name found) " is defined already, in " (:file found))
+                                {:breto/problem :already-defined :package (:name found) :file (:file found)
+                                 :by (:by found) :repo repo-name}))))
+          release (latest-release io repo-name)
+          tag (:tag_name release)
+          listings (into {} (for [asset (draft/chosen-assets release package)
+                                  :let [found (listing! io opts repo-name tag asset)]
+                                  :when found]
+                              [(:name asset) found]))
+          result (draft/draft {:repo-name repo-name :repo info :release release :package package :listings listings})]
+      (when-not (some #(= :platforms (first %)) (:entries result))
+        (throw (ex-info (str repo-name " " tag ": no release asset fits linux or darwin on x86_64 or aarch64")
+                        {:breto/problem :no-matching-assets :repo repo-name :tag tag
+                         :assets (vec (sort (map :name (:assets release)))) :todos (:todos result)})))
+      (let [text (draft/render result)
+            problems (draft-problems package text)]
+        (when (seq problems)
+          (throw (ex-info (str "the draft of " package " is invalid: " (str/join "; " problems))
+                          {:breto/problem :invalid-package :package package :problems problems})))
+        (if out
+          (do (spit out text)
+              (println (str "[OK] wrote the draft of " package " from " repo-name " " tag " to " out)))
+          (print text))
+        (flush)
+        0))))
 
 (defn show-report
   "The saved reports of `commands`, or of every command. With --brief, only
