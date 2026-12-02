@@ -20,3 +20,9 @@ path = "test/fixtures/draft/*.json"
 precedence = "override"
 SPDX-FileCopyrightText = "The breto Authors"
 SPDX-License-Identifier = "0BSD"
+
+[[annotations]]
+path = "test/fixtures/openpgp/*"
+precedence = "override"
+SPDX-FileCopyrightText = "The breto Authors"
+SPDX-License-Identifier = "0BSD"

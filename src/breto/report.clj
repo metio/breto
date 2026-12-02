@@ -55,6 +55,7 @@
    :npm "verifiable by the integrity hashes the npm registry publishes"
    :ghcup "verifiable by the hash ghcup's metadata lists"
    :coursier "verifiable by the checksums Maven Central publishes"
+   :openpgp "verifiable by the checksums its upstream signs with the pinned OpenPGP key"
    :none "installs unverified, as its definition says"})
 
 (defn deactivated-line

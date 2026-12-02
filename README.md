@@ -9,7 +9,7 @@ breto installs prebuilt binaries from their upstream releases, keeps several ver
 
 ## Requirements
 
-breto runs on [babashka](https://babashka.org/), which the release executables carry inside them. It unpacks zip archives, plain or gzip-compressed tar archives and gzip-compressed single files itself; `.tar.xz`, `.tar.bz2` and `.tar.zst` need `tar` with `xz`, `bzip2` or `zstd`, and a bzip2- or zstd-compressed single file needs `bzip2` or `zstd`. Packages that require a signature, and every [published registry](#published-registries), need cosign. breto installs it itself when `cosign` is listed in `:packages`, and before a published registry when it finds none.
+breto runs on [babashka](https://babashka.org/), which the release executables carry inside them. It unpacks zip archives, plain or gzip-compressed tar archives and gzip-compressed single files itself; `.tar.xz`, `.tar.bz2` and `.tar.zst` need `tar` with `xz`, `bzip2` or `zstd`, and a bzip2- or zstd-compressed single file needs `bzip2` or `zstd`. Packages that require a sigstore signature, and every [published registry](#published-registries), need cosign; breto checks OpenPGP signatures itself. breto installs it itself when `cosign` is listed in `:packages`, and before a published registry when it finds none.
 
 ## Installation
 
@@ -438,7 +438,7 @@ A package is a file `<name>.edn` in a registry directory, and its file name is t
 | `:links` | Further symlinks: target path to path inside the installed version. | none |
 | `:history` | Definitions for older versions; see below. | none |
 | `:verify` | `false` installs without verification, for releases whose upstream publishes neither GitHub digests nor checksums. Usually set in a `:history` entry, so newer releases are still verified. | `true` |
-| `:signature` | A sigstore bundle signing the asset or its checksum file; see below. | none |
+| `:signature` | A sigstore bundle or an OpenPGP signature over the asset or its checksum file; see [Verification](#verification). | none |
 | `:skip` | Versions never installed as the latest, e.g. a broken release. When the latest release is listed, the newest unlisted one is installed instead, which costs one request listing the releases. An explicitly requested or pinned version is installed regardless; `:revoked` refuses a version on every path. | none |
 | `:tests` | Commands `breto test` runs against an installed version to show that the release works on the platform; see [Tests](#tests). | none |
 | `:desktop` | The desktop entry of a graphical program; see [Desktop entries](#desktop-entries). | none |
@@ -509,6 +509,7 @@ The draft must pass `breto validate`, or draft fails. `--name` overrides the pac
 | `{:cargo "himalaya-tui" :git "pimalaya/himalaya-tui"}` | The newest commit on the default branch of a crate that is only published as a GitHub repository. breto downloads the archive of that commit and builds it with cargo; see [Cargo crates](#cargo-crates). `:asset`, `:url` and `:verify false` are filled in, and `:bins` defaults to the package name in `bin`. |
 | `{:coursier "org.scalameta:metals_2.13"}` | The newest final release of the module that Maven Central's metadata lists. breto resolves it with coursier and builds a standalone launcher; see [JVM applications](#jvm-applications). `:main` names the main class when the jar's manifest has none, and `:java-opts` are built into the launcher. `:asset` and `:url` are filled in, and `:bins` defaults to the package name in `bin`. |
 | `{:ghcup "ghc"}` | The newest version of `ghc`, `cabal`, `hls` or `stack` that ghcup's metadata lists with a generic Linux or macOS download for the platform and does not tag as a prerelease. breto downloads and checks that bindist and has ghcup install it; see [Haskell tools](#haskell-tools). `:asset`, `:url`, `:checksum` and the commands are filled in. |
+| `{:texlive "2025"}` | That TeX Live year, from the frozen `tlnet-final` repository of a CTAN mirror that keeps historic releases. `:scheme` picks the scheme, `scheme-basic` by default, `:collections` adds collections such as `["collection-latexextra"]`, and `:mirror` names another https mirror of CTAN's historic tree. Needs `:signature {:openpgp …}` with TeX Live's key; see [TeX Live](#tex-live). `:asset`, `:url` and the commands are filled in. |
 
 Every document breto reads to find a release, a variable or a hash is fetched over https; plain http works only for `localhost` and `127.0.0.1`. A lookup follows at most 5 redirects, none from https to http, and drops the token once a redirect leaves the scheme, host and port the lookup started at. It gives up after 10 seconds without a connection or 5 minutes in all, and reads at most 128 MiB. JSON must be strict: an object that names a key twice, comments or trailing commas fail the lookup. The downloads of assets are not held to these limits.
 
@@ -588,6 +589,21 @@ A package with a `:ghcup` source is installed by the `ghcup` command of the inst
 
 ghcup keeps its cache, logs and configuration in the work directory of the install, so the user's `~/.ghcup` and its configuration take no part. GHC needs `gcc`, `g++`, `make`, `perl`, `pkg-config` and the gmp and ncurses libraries, and HLS needs `make`. Every command in GHC's and HLS's `bin` directory is linked, so `ghc` sits beside `ghc-9.14.1`, and HLS brings one server per GHC version it supports and `haskell-language-server-wrapper`, which picks the one matching a project's compiler.
 
+### TeX Live
+
+A package with a `:texlive` source installs one past TeX Live year with TeX Live's own installer, `install-tl`, from a repository breto assembles out of verified downloads:
+
+```clojure
+{:description "TeX Live 2025 with plain TeX and LaTeX"
+ :source {:texlive "2025" :scheme "scheme-basic"}
+ :signature {:openpgp {:fingerprint "C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC"
+                       :key "-----BEGIN PGP PUBLIC KEY BLOCK-----\n…"}}}
+```
+
+TeX Live signs the checksum files of its installer, `install-tl-unx.tar.gz`, and of its package database, `texlive.tlpdb`, which lists the SHA-512 of every package. breto checks both signatures against the key the definition pins, then downloads the database, the installer and every package the scheme and collections need for the platform, each checked against the checksum above it. `install-tl` installs from that local repository into the version directory, fetches nothing itself and runs without gpg, and checks every package against the database once more before unpacking it. A lock file records the hash of the two signed checksums, which pin the installer, the database and through it every package. The repository of a past year never changes, so a version is the year and installs the same files every time.
+
+The installer runs on the `perl` of the installed `relocatable-perl` package, which any batch installs first, and needs `tar` on the host. Documentation and sources are left out, formats are built during the install, and nothing outside the version directory changes: no `PATH`, desktop or file association entries. Every command in `bin/ARCH` is linked. The per-user trees are the ones a TeX Live installed by hand uses, such as `~/texmf` and `~/.texlive2025`. The scripts among the commands, such as `tlmgr` and `fmtutil`, need a `perl` on `PATH` when they run. The store is read-only, so packages are added by changing the definition's `:collections` rather than with `tlmgr`.
+
 ### Rust
 
 `rustup` links the rustup binary as `rustup`, `cargo`, `rustc`, `rustfmt`, `rust-analyzer`, `cargo-clippy` and the other commands it proxies. Each proxy runs the toolchain the nearest `rust-toolchain.toml` names, else the one `rustup default` chose, and rustup installs a missing toolchain on first use. Toolchains live in `~/.rustup` and are downloaded and checked by rustup, outside of breto's store and lock files. breto updates rustup itself, so `rustup self update` is not needed. Linking a Rust program needs a C linker such as `cc`.
@@ -629,7 +645,18 @@ Some projects sign the binary inside the archive instead of the archive itself. 
             :issuer "https://token.actions.githubusercontent.com"}
 ```
 
-The signer's identity is in the certificate inside the bundle. Projects usually document it next to their verification instructions. Signed packages need cosign: list `cosign` in `:packages`. `install` and `update` handle cosign before every other package, so on a fresh host the first run installs it, checked by its GitHub digest or checksum file only, since no cosign exists yet to check its signature, and then checks the other signatures with it. The report marks that install. Later updates of cosign are checked by the version already installed. `breto check` confirms the bundle is in the release, and `breto doctor` that cosign can run.
+The signer's identity is in the certificate inside the bundle. Projects usually document it next to their verification instructions. Packages with a sigstore signature need cosign: list `cosign` in `:packages`. `install` and `update` handle cosign before every other package, so on a fresh host the first run installs it, checked by its GitHub digest or checksum file only, since no cosign exists yet to check its signature, and then checks the other signatures with it. The report marks that install. Later updates of cosign are checked by the version already installed. `breto check` confirms the bundle is in the release, and `breto doctor` that cosign can run.
+
+Projects that sign their releases with OpenPGP publish a detached signature beside the asset or the checksum file. `:openpgp` pins the signer's certificate: the fingerprint of its primary key and the armored public key, which must have that fingerprint. breto checks the signature itself, without gpg or a keyring:
+
+```clojure
+:signature {:openpgp {:fingerprint "C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC"
+                      :key "-----BEGIN PGP PUBLIC KEY BLOCK-----\n…"}
+            :bundle "{asset}.asc"
+            :of :checksum}
+```
+
+`:bundle` names the signature file, armored or binary, and `:of` what it signs, as above. The signature must be a version 4 signature over the file by the primary key or a subkey the certificate binds to it as a signing subkey, with SHA-256, SHA-384 or SHA-512, made by an RSA key of at least 2048 bits or an Ed25519 key. A signature made while its key was valid stays valid after the key expires, so an old release remains installable; a key the certificate revokes signs nothing. `breto validate` checks that the key parses, has the fingerprint and binds a key that may sign. A new key from upstream replaces both values in the definition, after checking it against upstream's own announcement.
 
 ### Revoked versions
 
@@ -724,7 +751,7 @@ breto treats the four platforms alike: `linux-x86_64`, `linux-aarch64`, `darwin-
              "linux-x86_64" {:asset "cosign-linux-amd64"}}}
 ```
 
-A platform without an entry has no release. The top level holds only what holds on every platform: a value that differs by platform, such as a checksum file or a path inside the archive that names the platform, goes into the entry, and one that only repeats the asset name uses `{asset}` and stays shared, such as `:checksum "{asset}.sha256"`. A new platform entry then inherits nothing that belongs to another platform. An entry can have a `:history` of its own, which applies over the definition's `:history` for that platform. Definitions with a `:go`, `:pypi`, `:npm`, `:cargo` or `:coursier` source build or resolve the package on the machine and serve every platform without entries, and `:ghcup` serves every platform. An overlay's `:platforms` entries are merged key by key into those of the definition it is merged over, so an overlay can add a platform to an upstream definition or change one key of one platform.
+A platform without an entry has no release. The top level holds only what holds on every platform: a value that differs by platform, such as a checksum file or a path inside the archive that names the platform, goes into the entry, and one that only repeats the asset name uses `{asset}` and stays shared, such as `:checksum "{asset}.sha256"`. A new platform entry then inherits nothing that belongs to another platform. An entry can have a `:history` of its own, which applies over the definition's `:history` for that platform. Definitions with a `:go`, `:pypi`, `:npm`, `:cargo` or `:coursier` source build or resolve the package on the machine and serve every platform without entries, and `:ghcup` and `:texlive` serve every platform. An overlay's `:platforms` entries are merged key by key into those of the definition it is merged over, so an overlay can add a platform to an upstream definition or change one key of one platform.
 
 A package named on the command line that has no release for the platform fails to install and says which platforms it has. One that a group, the config's `:packages` or a project brings in is skipped with a warning instead, so a shared group or project file still works on every platform for the tools that exist there. `breto check --platforms all` checks the release assets of every platform from one machine.
 

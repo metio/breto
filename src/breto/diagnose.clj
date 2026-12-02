@@ -656,13 +656,24 @@
    :advice ["Correct :bundle in the definition if upstream renamed it."
             "If upstream stopped signing, or started later, scope :signature with a :history entry."]})
 
-(defmethod explain :signature-invalid [{:keys [signed bundle-url identity issuer stderr]} _]
+(defn- explain-sigstore-invalid [signed bundle-url identity issuer stderr]
   {:summary (str "The sigstore signature of " signed " does not verify.")
    :facts (cond-> [(str "Bundle: " bundle-url) (str "Expected signer: " identity " via " issuer)]
             (not (str/blank? stderr)) (conj (str "cosign: " stderr)))
    :advice ["If cosign names another signer, upstream changed its release workflow; compare with the project's documentation before changing :identity."
             "A signature that verifies for nobody means the download or the bundle was altered: do not install it."
             "Do not bypass this with --no-verify unless upstream confirms the change."]})
+
+(defmethod explain :signature-invalid [{:keys [signed bundle-url identity issuer stderr fingerprint reasons wrong-key]} _]
+  (if fingerprint
+    {:summary (str "The OpenPGP signature of " signed " does not verify against the pinned key " fingerprint ".")
+     :facts (cond-> (mapv #(str "Reason: " %) reasons)
+              bundle-url (conj (str "Signature: " bundle-url)))
+     :advice (cond-> []
+               wrong-key (conj "A signature by another key means upstream changed its signing key, or somebody else signed: confirm a new key from upstream's own announcement before changing :fingerprint and :key.")
+               true (into ["A signature that does not match means the download or the signature was altered, or the mirror serves a broken copy: do not install it; try again later or another mirror."
+                           "Do not bypass this with --no-verify unless upstream confirms the change."]))}
+    (explain-sigstore-invalid signed bundle-url identity issuer stderr)))
 
 (defmethod explain :unsafe-name [{:keys [kind value]} _]
   {:summary (str "The " (name kind) " " (pr-str value) " cannot name a directory in the store.")
@@ -709,6 +720,24 @@
     {:summary (str package " is built from its source with " program ", which is not installed.")
      :facts []
      :advice [(str "breto install " provider " installs it; add " provider " to :packages to keep it.")]}))
+
+(defmethod explain :perl-missing [{:keys [package]} _]
+  {:summary (str package " is installed by TeX Live's installer, which runs on the perl of relocatable-perl, and that is not installed.")
+   :facts []
+   :advice ["breto install relocatable-perl installs it; add relocatable-perl to :packages to keep it."]})
+
+(defmethod explain :texlive-failed [{:keys [package output]} _]
+  {:summary (str "TeX Live's installer failed to install " package " from the repository breto assembled out of verified downloads.")
+   :facts (cond-> [] (not (str/blank? output)) (conj (str "Its output ends with: " (let [o (str/trim output)] (subs o (max 0 (- (count o) 400)))))))
+   :advice ["install-tl needs tar on PATH, and on Linux the C library its binaries were built for."
+            "Rerun with --debug for the whole output; the installer's log is install-tl.log in the work directory."]})
+
+(defmethod explain :texlive-selection [{:keys [package missing invalid]} _]
+  {:summary (str "The scheme or collections the definition of " package " selects do not match TeX Live's package database.")
+   :facts (cond-> []
+            (seq missing) (conj (str "Not in the database: " (str/join ", " missing)))
+            (seq invalid) (conj (str "Names breto refuses as file names: " (str/join ", " invalid))))
+   :advice ["Correct :scheme or :collections; tlmgr info --list collections of that year names them."]})
 
 (defmethod explain :default [_ _]
   {:summary "breto failed in a way it has no explanation for."

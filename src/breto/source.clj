@@ -180,6 +180,7 @@
     :ghcup (or (newest-listed pkg io #{})
                (throw (ex-info (str "no release of " (:ghcup source) " for this platform in " ghcup/metadata-url)
                                {:breto/problem :no-release :url ghcup/metadata-url})))
+    :texlive (tagged pkg (:texlive source))
     :npm (let [url (npm/registry-url (:npm source) "/latest")]
            (tagged pkg (or (get (fetch-json get-text url {"Accept" "application/json"}) "version")
                            (throw (ex-info (str "no version in " url) {:breto/problem :no-release :url url})))))))
@@ -222,6 +223,7 @@
     :coursier (coursier/release-versions (get-text (coursier/metadata-url (:coursier source)) {}))
     :ghcup (ghcup/versions (document/parse ghcup/metadata-url (get-text ghcup/metadata-url {}))
                            (:ghcup source) (or (:platform pkg) (platform/detect)))
+    :texlive [(:texlive source)]
     nil))
 
 (defn- text-var

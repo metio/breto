@@ -8,8 +8,10 @@
             [breto.document :as document]
             [breto.ghcup :as ghcup]
             [breto.npm :as npm]
+            [breto.openpgp :as openpgp]
             [breto.platform :as platform]
             [breto.template :as template]
+            [breto.texlive :as texlive]
             [briko.version :as version]
             [clojure.string :as str]))
 
@@ -34,7 +36,7 @@
     (subs file-name 0 (- (count file-name) (count suffix)))
     file-name))
 
-(def source-kinds #{:github :gitlab :forgejo :gitea :text :json :go :pypi :npm :cargo :ghcup :coursier})
+(def source-kinds #{:github :gitlab :forgejo :gitea :text :json :go :pypi :npm :cargo :ghcup :coursier :texlive})
 
 (defn source-kind [{:keys [source]}]
   (let [kinds (filter source-kinds (keys source))]
@@ -150,6 +152,34 @@
                       (string? v)))
                env)))
 
+(defn- signed-part-valid?
+  "Whether `of` names what a signature covers: the asset, the checksum
+  file, which needs :checksum, or a file inside an archive asset."
+  [pkg of]
+  (and (or (contains? #{nil :asset :checksum} of)
+           (and (map? of) (= #{:file} (set (keys of))) (relative-path? (:file of))
+                (not (#{:raw :gz :bz2 :zst} (archive-type (str (:asset pkg)))))))
+       (or (not= :checksum of) (:checksum pkg))))
+
+(defn- openpgp-problems
+  "What is wrong with an OpenPGP :signature: its shape, and a :key that does
+  not parse, has another fingerprint or binds no key that may sign."
+  [{:keys [signature] :as pkg}]
+  (let [{:keys [openpgp bundle of]} signature
+        {:keys [fingerprint key]} openpgp
+        texlive? (= :texlive (source-kind pkg))]
+    (cond
+      (not (and (map? openpgp) (= #{:fingerprint :key} (set (keys openpgp))) (string? fingerprint) (string? key)))
+      [":signature {:openpgp {:fingerprint FINGERPRINT :key KEY}} names the primary key's fingerprint and holds the armored public key"]
+
+      (not (or texlive?
+               (and (every? #{:openpgp :bundle :of} (keys signature)) (string? bundle) (signed-part-valid? pkg of))))
+      [":signature {:openpgp …} needs :bundle, the detached signature file, and an optional :of: :asset, :checksum, which needs :checksum, or {:file path} inside an archive asset"]
+
+      :else
+      (when-let [problem (openpgp/key-problem key fingerprint)]
+        [(str ":signature :openpgp :key cannot serve: " problem)]))))
+
 (defn- problems [{:keys [name asset url layout bins source] :as pkg}]
   (cond-> []
     (not (string? name))
@@ -216,6 +246,20 @@
 
     (and (= :ghcup (source-kind pkg)) (not (contains? ghcup/tools (:ghcup source))))
     (conj ":source {:ghcup TOOL} names a tool ghcup installs: cabal, ghc, hls or stack")
+
+    (and (= :texlive (source-kind pkg))
+         (not (and (string? (:texlive source)) (re-matches #"20\d\d" (:texlive source))
+                   (every? #{:texlive :scheme :collections :mirror} (keys source))
+                   (or (nil? (:scheme source)) (and (string? (:scheme source)) (re-matches #"scheme-[a-z0-9-]+" (:scheme source))))
+                   (or (nil? (:collections source))
+                       (and (vector? (:collections source))
+                            (every? #(and (string? %) (re-matches #"collection-[a-z0-9-]+" %)) (:collections source))))
+                   (or (nil? (:mirror source)) (and (string? (:mirror source)) (re-matches #"https://[^\s?#]+" (:mirror source)))))))
+    (conj ":source {:texlive YEAR} names a past TeX Live year such as \"2025\", with an optional :scheme such as \"scheme-basic\", :collections such as [\"collection-latexextra\"] and an https :mirror of CTAN's historic tree")
+
+    (and (= :texlive (source-kind pkg))
+         (not (and (map? (:signature pkg)) (= #{:openpgp} (set (keys (:signature pkg)))))))
+    (conj ":source {:texlive YEAR} needs :signature {:openpgp {:fingerprint FINGERPRINT :key KEY}}, the key TeX Live signs its checksums with")
 
     (not (or (nil? (:python pkg)) (and (string? (:python pkg)) (re-matches #"\d+\.\d+" (:python pkg)))))
     (conj ":python is a Python version such as \"3.13\"")
@@ -300,15 +344,15 @@
                     (document/path-valid? (:hash checksum))))))
     (conj ":checksum is a checksum file name or URL, or {:json URL :hash [path]} with a path of keys, indices and field selectors to the hash")
 
-    (and (:signature pkg)
+    (and (:signature pkg) (not (get-in pkg [:signature :openpgp]))
          (let [{:keys [bundle identity identity-regexp issuer of]} (:signature pkg)]
            (not (and (string? bundle) (string? issuer)
                      (or (string? identity) (string? identity-regexp))
-                     (or (contains? #{nil :asset :checksum} of)
-                         (and (map? of) (= #{:file} (set (keys of))) (relative-path? (:file of))
-                              (not (#{:raw :gz :bz2 :zst} (archive-type (str (:asset pkg)))))))
-                     (or (not= :checksum of) (:checksum pkg))))))
-    (conj ":signature needs :bundle, :issuer and :identity or :identity-regexp; :of is :asset, :checksum, which needs :checksum, or {:file path} inside an archive asset")))
+                     (signed-part-valid? pkg of)))))
+    (conj ":signature needs :bundle, :issuer and :identity or :identity-regexp; :of is :asset, :checksum, which needs :checksum, or {:file path} inside an archive asset")
+
+    (get-in pkg [:signature :openpgp])
+    (into (openpgp-problems pkg))))
 
 (defn superseded-warning
   "The warning for a package whose definition names a successor, or nil."
@@ -352,6 +396,17 @@
            (when-not (or (:bins pkg) (:bin-dir pkg))
              (ghcup/layout tool)))))
 
+(defn- texlive-defaults
+  "What a :texlive source fills in: the checksum file of the package
+  database of its year's repository as the release breto checks exists, and
+  every command in the binaries directory of `platform`."
+  [pkg platform]
+  (merge {:tag-prefix "" :layout :tree
+          :asset texlive/manifest-name
+          :url (str (texlive/repository (:source pkg)) "/tlpkg/texlive.tlpdb.sha512")}
+         (when-not (or (:bins pkg) (:bin-dir pkg))
+           {:bins {} :bin-dir (str "bin/" (texlive/arch platform))})))
+
 (defn- complete
   "Fills in defaults for `platform` and validates one flat definition."
   [pkg platform]
@@ -381,6 +436,9 @@
               (= :ghcup (source-kind pkg))
               (merge (ghcup-defaults pkg platform))
 
+              (= :texlive (source-kind pkg))
+              (merge (texlive-defaults pkg platform))
+
               (= :coursier (source-kind pkg))
               (merge {:tag-prefix "" :layout :tree
                       :asset "jars.txt"
@@ -399,7 +457,7 @@
               (and (nil? (:bins pkg)) (:bin-dir pkg))
               (assoc :bins {})
 
-              (and (nil? (:bins pkg)) (nil? (:bin-dir pkg)) (not (#{:pypi :npm :cargo :ghcup :coursier} (source-kind pkg))))
+              (and (nil? (:bins pkg)) (nil? (:bin-dir pkg)) (not (#{:pypi :npm :cargo :ghcup :coursier :texlive} (source-kind pkg))))
               (assoc :bins {(:name pkg) (case (archive-type (str (:asset pkg)))
                                           :raw "{asset}"
                                           (:gz :bz2 :zst) (unpacked-name (str (:asset pkg)))
@@ -441,13 +499,14 @@
 
 (defn supported-platforms
   "The platforms `definition` has releases for: every one for a source that
-  builds on the machine itself or that ghcup installs, else those its
-  :platforms names."
+  builds on the machine itself or that ghcup installs, those TeX Live has
+  binaries for, else those its :platforms names."
   [{:keys [platforms] :as definition}]
   (let [kind (source-kind definition)]
-    (if (or (neutral-kinds kind) (= :ghcup kind))
-      (sort platform/known)
-      (sort (keys platforms)))))
+    (cond
+      (or (neutral-kinds kind) (= :ghcup kind)) (sort platform/known)
+      (= :texlive kind) (texlive/supported-platforms)
+      :else (sort (keys platforms)))))
 
 (defn normalize
   "Validates a definition for `platform` and resolves its `:history`. The top
@@ -603,7 +662,7 @@
                             (:hash checksum)))
      :signature (when-let [{:keys [bundle] :as sig} signature]
                   (-> sig
-                      (assoc :bundle-url (sibling-url asset-url (template/render bundle file-vars)))
+                      (cond-> bundle (assoc :bundle-url (sibling-url asset-url (template/render bundle file-vars))))
                       (update :identity #(some-> % (template/render file-vars)))
                       (update :of #(if (map? %) (update % :file template/render file-vars) (or % :asset)))))
      :archive (archive-type asset-name)

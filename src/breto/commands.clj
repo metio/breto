@@ -127,12 +127,13 @@
     (seq warnings) (assoc :warnings warnings)))
 
 (defn- tools-first
-  "`specs` with the packages that provide cosign, go, uv, node or rustup moved to the
-  front, so that on a fresh host those are installed before they are needed
-  to check the signatures of the others or to build them."
+  "`specs` with the packages that provide cosign, go, uv, node, rustup,
+  ghcup, coursier or perl moved to the front, so that on a fresh host those
+  are installed before they are needed to check the signatures of the others
+  or to build them."
   [registry specs]
   (let [provides? #(let [[name] (batch/split-spec %)]
-                     (or (#{"go" "uv" "node" "rustup" "ghcup" "coursier"} name) (some-> (get registry name) signature/provides-cosign?)))]
+                     (or (#{"go" "uv" "node" "rustup" "ghcup" "coursier" "relocatable-perl"} name) (some-> (get registry name) signature/provides-cosign?)))]
     (concat (filter provides? specs) (remove provides? specs))))
 
 (defn- installed-version
@@ -146,7 +147,7 @@
 
 (defn tool-command
   "The command `command` of the package `name`, by default the command of the
-  same name, which builds the packages of a :go, :pypi, :npm, :cargo, :ghcup or :coursier source: that of
+  same name, which builds the packages of a :go, :pypi, :npm, :cargo, :ghcup, :coursier or :texlive source: that of
   the version `pins` names for it when that is installed and not revoked,
   else of `installed-version`."
   ([config registry pins name] (tool-command config registry pins name name))
@@ -210,7 +211,8 @@
                                          (= :npm (package/source-kind pkg)) (assoc :npm (tool "node" "npm"))
                                          (= :cargo (package/source-kind pkg)) (assoc :cargo (tool "rustup" "cargo"))
                                          (= :ghcup (package/source-kind pkg)) (assoc :ghcup (tool "ghcup"))
-                                         (= :coursier (package/source-kind pkg)) (assoc :coursier (tool "coursier" "cs")))
+                                         (= :coursier (package/source-kind pkg)) (assoc :coursier (tool "coursier" "cs"))
+                                         (= :texlive (package/source-kind pkg)) (assoc :perl (tool "relocatable-perl" "perl")))
                                result (installed-result name (install/install! config io pkg options))
                                warnings (cond-> []
                                           (package/superseded-warning pkg) (conj (package/superseded-warning pkg))

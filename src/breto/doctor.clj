@@ -151,10 +151,11 @@
       (check :ok "Every configured package is verified" ""))))
 
 (defn signature-check
-  "Whether cosign can run when a configured package requires a signature.
+  "Whether cosign can run when a configured package requires a sigstore
+  signature; an OpenPGP signature needs no program.
   `which` resolves a command name to its path."
   [{:keys [packages] :as config} registry which]
-  (let [signed (filter #(get-in registry [% :signature]) packages)
+  (let [signed (filter #(and (get-in registry [% :signature]) (not (get-in registry [% :signature :openpgp]))) packages)
         cosign (signature/locate config which)
         provider (first (filter #(some-> (get registry %) signature/provides-cosign?) packages))]
     (cond
