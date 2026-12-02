@@ -42,7 +42,7 @@
   tests."
   [definition]
   (let [kind (package/source-kind definition)]
-    (if (or (:platforms definition) (package/neutral-kinds kind) (= :ghcup kind))
+    (if (or (:platforms definition) (package/neutral-kinds kind) (#{:ghcup :texlive} kind))
       definition
       (assoc definition :platforms (zipmap platform/known (repeat {}))))))
 

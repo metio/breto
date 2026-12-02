@@ -12,6 +12,8 @@
             [breto.ghcup :as ghcup]
             [breto.golang :as golang]
             [breto.npm :as npm]
+            [breto.openpgp :as openpgp]
+            [breto.platform :as platform]
             [breto.pypi :as pypi]
             [breto.report :as report]
             [breto.sealed :as sealed]
@@ -21,6 +23,7 @@
             [breto.signature :as signature]
             [breto.source :as source]
             [breto.store :as store]
+            [breto.texlive :as texlive]
             [clojure.string :as str]))
 
 (defn- kept-resolution
@@ -117,17 +120,31 @@
 (defn- which [io]
   (or (:which io) #(some-> (fs/which %) str)))
 
+(defn- now-seconds
+  "The current time in seconds, from the io's :now when it has one."
+  [io]
+  ((or (:now io) #(quot (System/currentTimeMillis) 1000))))
+
 (defn- verify-signature!
-  "Checks the release's sigstore bundle for `target` with cosign, returning
-  :checked. Without any cosign, a package that provides cosign itself is
-  installed on its checksum alone and :bootstrap is returned; any other
-  signed package fails."
+  "Checks the release's signature over `target`, returning :checked: an
+  OpenPGP signature in process against the key the definition pins, a
+  sigstore bundle with cosign. Without any cosign, a package that provides
+  cosign itself is installed on its checksum alone and :bootstrap is
+  returned; any other package with a sigstore signature fails."
   [config io pkg artifact target work context]
   (let [sig (:signature artifact)
         bundle (fs/path work ".bundle.sigstore.json")
-        cosign (signature/locate config (which io))]
+        cosign (when-not (:openpgp sig) (signature/locate config (which io)))]
     (staged io :signature context
       #(cond
+         (:openpgp sig)
+         (let [file (fs/path work ".signature.asc")
+               {:keys [key fingerprint]} (:openpgp sig)]
+           ((:download! io) (:bundle-url sig) file)
+           (openpgp/verify! key fingerprint (fs/read-all-bytes file) target (now-seconds io)
+                            (assoc context :signed (str (fs/file-name target)) :bundle-url (:bundle-url sig)))
+           :checked)
+
          cosign
          (do ((:download! io) (:bundle-url sig) bundle)
              (signature/verify! (:run io) cosign sig target bundle
@@ -190,7 +207,10 @@
         work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
         lock (store/hold! work)]
     (try
-      (let [{:keys [file]} (fetch! config pkg io release artifact work (:verify pkg true) context)]
+      (let [{:keys [file]} (if (= :texlive (package/source-kind pkg))
+                             (staged io :verify context
+                               #(texlive/manifest! io pkg work (:verify pkg true) (now-seconds io) context))
+                             (fetch! config pkg io release artifact work (:verify pkg true) context))]
         {:sha256 (checksum/digest "SHA-256" file) :asset (:asset artifact)})
       (finally
         (sealed/delete-tree! work)
@@ -325,7 +345,7 @@
   itself was installed before any cosign could check it, and :hash-recorded?
   :upstream or :download when an installed version without a recorded hash
   got upstream's, or, when upstream publishes none, that of a fresh download. Failures carry the stage and release they happened in."
-  [config io pkg {:keys [version activate? verify? expect-sha256 expect-sum exclude-newer go uv npm cargo ghcup coursier] :or {activate? true verify? true}}]
+  [config io pkg {:keys [version activate? verify? expect-sha256 expect-sum exclude-newer go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
   (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg)}
         _ (when (:unsupported pkg)
             (throw (ex-info (str (:name pkg) " has no release for " (:platform pkg))
@@ -341,7 +361,8 @@
                        :repo (package/repo pkg) :source (:source pkg))
         package-dir (store/package-dir config (:name pkg))
         bin-paths (package/bin-paths pkg artifact)
-        in-place? (= :ghcup (package/source-kind pkg))
+        in-place? (#{:ghcup :texlive} (package/source-kind pkg))
+        platform (or (:platform pkg) (platform/detect))
         recorded (store/read-meta config (:name pkg) version)
         ;; a lock expectation the metadata cannot answer, as after a crash
         ;; between placing a version and recording it, is checked against a
@@ -367,7 +388,7 @@
                  (let [work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
                        lock (store/hold! work)]
                    (try
-                     (let [{:keys [file signed? bootstrap? sum built exclude-newer]}
+                     (let [{:keys [file signed? bootstrap? sum built exclude-newer] :as fetched}
                            (case (package/source-kind pkg)
                              :go (staged io :download context #(golang/build! io pkg release artifact work go expect-sum context))
                              :pypi (let [{:keys [file unpacked exclude-newer]}
@@ -382,6 +403,10 @@
                              :coursier (let [{:keys [file unpacked]}
                                              (staged io :build context #(coursier/build! io pkg release work coursier context))]
                                          {:file file :built unpacked})
+                             :texlive (let [_ (texlive/perl! pkg perl context)
+                                            fetched (staged io :download context
+                                                      #(texlive/fetch! io pkg platform work verify? (now-seconds io) context))]
+                                        (assoc fetched :signed? verify?))
                              (fetch! config pkg io release artifact work verify? context))
                            sha256 (checksum/digest "SHA-256" file)
                            unpacked (fs/path work "unpacked")
@@ -412,8 +437,12 @@
                            (staged io :build context
                              #(do (sealed/delete-tree! dest)
                                   (try
-                                    (ghcup/install! io pkg release file (:url artifact)
-                                                    ((:get-text io) ghcup/metadata-url {}) dest work ghcup context)
+                                    (if (= :texlive (package/source-kind pkg))
+                                      (let [installer (fs/path work "installer")]
+                                        (archive/unpack! (:installer-archive fetched) :tar "install-tl-unx.tar.gz" installer 1)
+                                        (texlive/install! io pkg release (assoc fetched :installer installer) dest work perl platform context))
+                                      (ghcup/install! io pkg release file (:url artifact)
+                                                      ((:get-text io) ghcup/metadata-url {}) dest work ghcup context))
                                     (doseq [path (vals bin-paths)]
                                       (tree-file! pkg artifact dest path))
                                     (catch Throwable e
@@ -440,7 +469,7 @@
                      (staged io :activate context
                        #(-> (vec (store/activate! config pkg (installed-bin-paths config pkg artifact version) version))
                             (into (share! config io pkg version)))))
-          recorded (when-not (or fresh? (#{:go :pypi :npm :coursier} (package/source-kind pkg)))
+          recorded (when-not (or fresh? (#{:go :pypi :npm :coursier :texlive} (package/source-kind pkg)))
                      (if verify?
                        (some-> (record-upstream-hash! config pkg io release artifact) (and :upstream))
                        (some-> (record-download-hash! config pkg io release artifact context) (and :download))))]

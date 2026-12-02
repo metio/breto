@@ -9,6 +9,8 @@ edn = "edn"
 juxt = "juxt"
 # the test operator -ot, older than
 ot = "ot"
+# TeX Live's installer archive, install-tl-unx.tar.gz
+unx = "unx"
 
 [default.extend-identifiers]
 

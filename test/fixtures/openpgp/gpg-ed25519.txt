@@ -1,0 +1,1 @@
+a fixture signed by gpg with an Ed25519 key

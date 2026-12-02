@@ -65,6 +65,7 @@
                       (= :npm (package/source-kind pkg)) :npm
                       (= :coursier (package/source-kind pkg)) :coursier
                       (= :ghcup (package/source-kind pkg)) (when (install/expected-hash pkg io release artifact) :ghcup)
+                      (= :texlive (package/source-kind pkg)) :openpgp
                       (and checksum-url ((:exists? io) checksum-url)) :checksum
                       checksum-url (throw (ex-info (str "no checksum file at " checksum-url)
                                                    (assoc context :breto/problem :http-status :status 404
