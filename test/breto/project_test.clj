@@ -5,6 +5,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [breto.command :as command]
+            [breto.proc :as proc]
             [breto.project :as project]
             [breto.run :as run]
             [breto.support :as s :refer [path]]
@@ -95,13 +96,13 @@
     (write! "app" ".breto.edn" {:packages ["alpha"]})
     (write! "app" ".breto.local.edn" {:env {"A" "1"}})
     (process/shell {:dir (path "app") :out :string :err :string} "git" "init" "--quiet")
-    (is (= 1 (count (:warnings (project/load-project {} (path "app"))))))
-    (is (str/includes? (first (:warnings (project/load-project {} (path "app")))) "add .breto.local.edn to .gitignore"))
+    (is (= 1 (count (:warnings (project/load-project {} (path "app") proc/ignored-by-git?)))))
+    (is (str/includes? (first (:warnings (project/load-project {} (path "app") proc/ignored-by-git?))) "add .breto.local.edn to .gitignore"))
     (spit (path "app" ".gitignore") ".breto.local.edn\n")
-    (is (empty? (:warnings (project/load-project {} (path "app")))))
+    (is (empty? (:warnings (project/load-project {} (path "app") proc/ignored-by-git?))))
     (testing "outside a work tree nothing is said"
       (fs/delete-tree (path "app" ".git"))
-      (is (empty? (:warnings (project/load-project {} (path "app"))))))))
+      (is (empty? (:warnings (project/load-project {} (path "app") proc/ignored-by-git?)))))))
 
 (deftest dependencies-run-first-and-once
   (let [p {:commands {"check" {:depends ["lint" "test"]}

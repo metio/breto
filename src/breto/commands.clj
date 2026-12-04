@@ -26,6 +26,8 @@
             [breto.proc :as proc]
             [breto.profile :as profile]
             [breto.project :as project]
+            [breto.projects :as projects]
+            [breto.groups :as groups]
             [breto.registry :as registry]
             [breto.report :as report]
             [breto.run :as run]
@@ -70,7 +72,7 @@
   is kept, so the command reports why it cannot install it."
   [{:keys [config groups registry]} args]
   (if (seq args)
-    (vec (mapcat #(if (str/starts-with? % "@") (supported-only registry (registry/expand groups [%])) [%]) args))
+    (vec (mapcat #(if (str/starts-with? % "@") (supported-only registry (groups/expand groups [%])) [%]) args))
     (vec (supported-only registry (:packages config)))))
 
 (defn- tracker
@@ -126,6 +128,17 @@
     hash-recorded? (assoc :hash-recorded hash-recorded?)
     (seq warnings) (assoc :warnings warnings)))
 
+(def builders
+  "The packages whose commands build the packages of a :go, :pypi, :npm,
+  :cargo, :ghcup, :coursier or :texlive source; see `tool-command`."
+  #{"go" "uv" "node" "rustup" "ghcup" "coursier" "relocatable-perl"})
+
+(def install-tools
+  "The packages an install may need beside those it installs: the
+  `builders`, and cosign, which `install-registries` installs first on a
+  host without one."
+  (conj builders "cosign"))
+
 (defn- tools-first
   "`specs` with the packages that provide cosign, go, uv, node, rustup,
   ghcup, coursier or perl moved to the front, so that on a fresh host those
@@ -133,7 +146,7 @@
   or to build them."
   [registry specs]
   (let [provides? #(let [[name] (batch/split-spec %)]
-                     (or (#{"go" "uv" "node" "rustup" "ghcup" "coursier" "relocatable-perl"} name) (some-> (get registry name) signature/provides-cosign?)))]
+                     (or (builders name) (some-> (get registry name) signature/provides-cosign?)))]
     (concat (filter provides? specs) (remove provides? specs))))
 
 (defn- installed-version
@@ -262,7 +275,7 @@
 
 (defn- unconfigured-hint [{:keys [config groups]} args]
   (let [configured (set (:packages config))
-        names (remove configured (map (comp first batch/split-spec) (registry/expand groups args)))]
+        names (remove configured (map (comp first batch/split-spec) (groups/expand groups args)))]
     (when (seq names)
       (println)
       (println (str "Not in :packages, so breto update leaves "
@@ -330,7 +343,7 @@
   without a release for this platform is left out with a warning, so the
   project's other tools still work there."
   [groups registry dir]
-  (let [proj (project/load-project groups dir)
+  (let [proj (project/load-project groups dir proc/ignored-by-git?)
         proj (assoc proj :inputs (inputs/loaded (inputs/of-project proj)))
         skipped (keep #(unsupported registry %) (:specs proj))
         specs (vec (remove (partial unsupported registry) (:specs proj)))]
@@ -488,7 +501,7 @@
   "Command -> target for the active version of every package :packages
   declares, the commands the global bin directory links for them."
   [{:keys [config registry groups]}]
-  (into {} (for [spec (registry/expand groups (:packages config))
+  (into {} (for [spec (groups/expand groups (:packages config))
                  :let [[name] (batch/split-spec spec)
                        pkg (get registry name)
                        version (store/current-version config name)]
@@ -699,7 +712,7 @@
                 (throw (ex-info (str "no " project/file-name " or " project/local-file-name " in "
                                      (fs/absolutize start) " or above it")
                                 {:breto/problem :no-project :dir (str (fs/absolutize start))})))
-        defined (profiles ctx (project/load-project groups dir))
+        defined (profiles ctx (project/load-project groups dir proc/ignored-by-git?))
         path (env/selection-path config dir)
         current (if (and (:clear opts) (nil? profile-name))
                   {}
@@ -1007,7 +1020,7 @@
   those in the directories :projects names. A project file that does not
   load, or a :projects command that fails, is a problem."
   [{:keys [config registry groups]}]
-  (let [{:keys [dirs problems]} (project/discover (:projects config))
+  (let [{:keys [dirs problems]} (projects/discover (:projects config))
         known (map :project (env/projects config))
         loaded (for [dir (distinct (map env/project-path (concat known dirs)))]
                  (try {:dir dir :specs (:specs (project groups registry dir))}
@@ -1134,8 +1147,8 @@
                                   (fn [_]))))
 
 (defn info [{:keys [registry groups]} [name]]
-  (pprint/pprint (if (registry/group-name? name)
-                   (let [packages (registry/expand groups [name])]
+  (pprint/pprint (if (groups/group-name? name)
+                   (let [packages (groups/expand groups [name])]
                      (assoc (get groups name) :packages packages))
                    (registry/lookup registry name)))
   0)
@@ -1211,7 +1224,7 @@
   (concat (when (and dir (fs/directory? dir))
             (for [file (sort (fs/glob dir "*.edn"))
                   :let [name (str (fs/strip-ext (fs/file-name file)))]
-                  :when (not (registry/group-name? name))]
+                  :when (not (groups/group-name? name))]
               {:name name :file (str file)
                :source (try (:source (edn-text/read-file (str file))) (catch Exception _ nil))}))
           (for [[name pkg] (sort-by key registry)]
@@ -1358,7 +1371,7 @@
         _ (when (and (empty? own) (seq (fs/glob dir "@*.edn")))
             (throw (ex-info (str dir " holds groups, and none of them is loaded from a registry of the configuration")
                             {:breto/problem :not-a-registry :dir dir})))
-        specs (filterv #(second (batch/split-spec %)) (registry/expand groups (map key own)))
+        specs (filterv #(second (batch/split-spec %)) (groups/expand groups (map key own)))
         platforms (named-platforms ctx)
         here (platform/current config)
         shared? #(contains? package/neutral-kinds (package/source-kind %))

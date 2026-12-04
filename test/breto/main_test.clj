@@ -5,6 +5,7 @@
   (:require [babashka.fs :as fs]
             [breto.main :as main]
             [breto.report :as report]
+            [breto.runner :as runner]
             [breto.support :as s]
             [clojure.test :refer [deftest is use-fixtures]]))
 
@@ -46,12 +47,12 @@
 
 (deftest an-unknown-platform-is-refused
   (let [config (str (fs/create-temp-file {:suffix ".edn"}))
-        problem #(try (main/context %) nil (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e))))]
+        problem #(try (runner/context %) nil (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e))))]
     (spit config "{}")
     (is (= :usage (problem {:config config :platform "linux-amd64"})))
     (spit config "{:platform \"windows-x86_64\"}")
     (is (= :usage (problem {:config config})))
-    (is (= "darwin-aarch64" (get-in (main/context {:config config :platform "darwin-aarch64"}) [:config :platform]))
+    (is (= "darwin-aarch64" (get-in (runner/context {:config config :platform "darwin-aarch64"}) [:config :platform]))
         "--platform replaces the configured one")))
 
 (deftest a-dry-run-is-refused-where-it-would-change-the-store
@@ -70,7 +71,7 @@
 (deftest a-command-that-returned-is-no-longer-running
   (report/save! {:command "env" :results [{:package "registry-x" :status :installed}] :running true :total 1})
   (report/save! {:command "update" :results [] :running true :total 3})
-  (main/settle! "env")
+  (runner/settle! "env")
   (let [runs (into {} (map (juxt :command identity)) (report/load-runs))]
     (is (nil? (:running (runs "env"))))
     (is (= [{:package "registry-x" :status :installed}] (:results (runs "env"))))

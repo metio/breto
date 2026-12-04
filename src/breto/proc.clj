@@ -14,7 +14,8 @@
   `briko.process/Runner` that launches the program as :runner, nil for the
   local one, so tests hand in briko.process.fake. An interactive finder runs
   through `pick`, with stderr inherited and no deadline."
-  (:require [briko.process :as bprocess]
+  (:require [babashka.fs :as fs]
+            [briko.process :as bprocess]
             [clojure.string :as str]))
 
 (def command-timeout
@@ -130,3 +131,13 @@
                                         :err-keep :tail}
                                  dir (assoc :dir (str dir))))
                  [:exit :out :err])))
+
+(defn ignored-by-git?
+  "Whether git ignores `file`: true or false inside a work tree, nil outside
+  one or without git."
+  [file]
+  (try
+    (let [{:keys [exit]} (bprocess/run ["git" "check-ignore" "--quiet" (str (fs/file-name file))]
+                                       {:dir (str (fs/parent file))})]
+      (case (long exit) 0 true 1 false nil))
+    (catch Exception _ nil)))

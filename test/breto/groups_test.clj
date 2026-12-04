@@ -4,7 +4,7 @@
 (ns breto.groups-test
   (:require [babashka.fs :as fs]
             [breto.diagnose :as diagnose]
-            [breto.registry :as registry]
+            [breto.groups :as groups]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))
@@ -23,45 +23,45 @@
   (group! "packages" "suite" {:members ["a" "b"]})
   (is (= ["a"] (keys (s/load-registry [(path "packages")]))))
   (is (= {"@suite" {:members ["a" "b"] :files [(path "packages" "@suite.edn")]}}
-         (registry/load-groups [(path "packages")]))))
+         (groups/load-groups [(path "packages")]))))
 
 (deftest later-registries-replace-members
   (group! "packages" "suite" {:members ["a" "b"]})
   (group! "overlay" "suite" {:members ["a"]})
-  (let [groups (registry/load-groups [(path "packages") (path "overlay")])]
+  (let [groups (groups/load-groups [(path "packages") (path "overlay")])]
     (is (= ["a"] (get-in groups ["@suite" :members])))
     (is (= 2 (count (get-in groups ["@suite" :files]))))))
 
 (deftest invalid-groups-name-their-file
   (group! "packages" "empty" {:members []})
-  (let [data (problem #(registry/load-groups [(path "packages")]))]
+  (let [data (problem #(groups/load-groups [(path "packages")]))]
     (is (= :invalid-package (:breto/problem data)))
     (is (= "@empty" (:package data)))
     (is (= [(path "packages" "@empty.edn")] (:files data))))
   (fs/delete (path "packages" "@empty.edn"))
   (spit (path "packages" "@broken.edn") "{:members [")
-  (is (str/includes? (first (:problems (problem #(registry/load-groups [(path "packages")])))) "not valid EDN")))
+  (is (str/includes? (first (:problems (problem #(groups/load-groups [(path "packages")])))) "not valid EDN")))
 
 (deftest expansion-is-recursive-ordered-and-distinct
   (let [groups {"@mail" {:members ["himalaya" "@contacts"]}
                 "@contacts" {:members ["cardamum" "tcard"]}}]
     (is (= ["helm" "himalaya" "cardamum" "tcard" "kind"]
-           (registry/expand groups ["helm" "@mail" "kind" "tcard"])))
-    (is (= ["a"] (registry/expand {} ["a"])))))
+           (groups/expand groups ["helm" "@mail" "kind" "tcard"])))
+    (is (= ["a"] (groups/expand {} ["a"])))))
 
 (deftest a-package-named-directly-replaces-the-version-a-group-pins
   (let [groups {"@lint" {:members ["uv@1.0" "node@26.1.0" "@docs"]}
                 "@docs" {:members ["node@26.1.0" "hugo@0.1"]}}]
     (is (= ["uv@1.0" "node@24.2.0" "hugo@0.1"]
-           (registry/expand groups ["@lint" "node@24.2.0"])))
+           (groups/expand groups ["@lint" "node@24.2.0"])))
     (is (= ["node" "uv@1.0" "hugo@0.1"]
-           (registry/expand groups ["node" "@lint"])))))
+           (groups/expand groups ["node" "@lint"])))))
 
 (deftest unknown-groups-and-cycles-are-explained
-  (let [unknown (problem #(registry/expand {"@mail" {:members ["x"]}} ["@male"]))]
+  (let [unknown (problem #(groups/expand {"@mail" {:members ["x"]}} ["@male"]))]
     (is (= :unknown-group (:breto/problem unknown)))
     (is (some #(str/includes? % "@mail") (:facts (diagnose/diagnose (ex-info "x" unknown) {})))))
-  (let [cycle (problem #(registry/expand {"@a" {:members ["@b"]} "@b" {:members ["@a"]}} ["@a"]))]
+  (let [cycle (problem #(groups/expand {"@a" {:members ["@b"]} "@b" {:members ["@a"]}} ["@a"]))]
     (is (= :invalid-package (:breto/problem cycle)))
     (is (str/includes? (first (:problems cycle)) "@a -> @b -> @a"))))
 
@@ -172,6 +172,6 @@
 
 (deftest two-groups-pinning-one-package-keep-the-first-pin
   (let [groups {"@old" {:members ["go@1.22" "gopls"]} "@new" {:members ["go@1.23" "delve"]}}]
-    (is (= ["go@1.22" "gopls" "delve"] (registry/expand groups ["@old" "@new"])))
-    (is (= ["go@1.24" "gopls" "delve"] (registry/expand groups ["@old" "@new" "go@1.24"]))
+    (is (= ["go@1.22" "gopls" "delve"] (groups/expand groups ["@old" "@new"])))
+    (is (= ["go@1.24" "gopls" "delve"] (groups/expand groups ["@old" "@new" "go@1.24"]))
         "a package the project lists itself still wins")))

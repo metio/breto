@@ -3,10 +3,10 @@
 
 (ns breto.lock-test
   (:require [babashka.fs :as fs]
+            [breto.catalog :as catalog]
             [breto.diagnose :as diagnose]
             [breto.lockfile :as lockfile]
             [breto.platform :as platform]
-            [breto.registry :as registry]
             [breto.report :as report]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
@@ -114,7 +114,7 @@
 (deftest lock-passes-over-the-groups-built-into-breto
   (let [{:keys [io hash]} (world)]
     (group! ["alpha@0.9.0"])
-    (with-redefs [registry/builtin (constantly {"@built-in.edn" (pr-str {:members ["alpha@1.0.0"]})})]
+    (with-redefs [catalog/builtin (constantly {"@built-in.edn" (pr-str {:members ["alpha@1.0.0"]})})]
       (let [{:keys [code out]} (breto! io "lock" (path "shared"))]
         (is (= 0 code) out)))
     (is (= {"alpha@0.9.0" (here {:sha256 (hash "0.9.0") :asset "alpha"})}
