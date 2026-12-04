@@ -11,11 +11,9 @@
   (:require [babashka.fs :as fs]
             [breto.command :as command]
             [breto.edn-text :as edn-text]
-            [breto.proc :as proc]
+            [breto.groups :as groups]
             [breto.profile :as profile]
-            [breto.registry :as registry]
             [briko.paths :as paths]
-            [briko.process :as bprocess]
             [clojure.string :as str]))
 
 (def file-name ".breto.edn")
@@ -35,7 +33,9 @@
 
 (def ^:private keys-allowed #{:packages :env :commands :profiles :limits :menu :on-enter})
 
-(defn- has-file? [dir]
+(defn has-file?
+  "Whether `dir` holds a project file."
+  [dir]
   (some fs/regular-file? (candidates dir)))
 
 (defn find-dir
@@ -66,47 +66,6 @@
                             ", so breto does not read it")
                        {:breto/problem :untrusted-project-file :file file :reason problem})))
      (:dir found))))
-
-(defn- glob-dirs
-  "The directories matching the glob `pattern`, an absolute path whose
-  components after the first one holding *, ?, [ or { are matched against
-  what exists."
-  [pattern]
-  (let [parts (str/split pattern #"/")
-        fixed (take-while #(not (re-find #"[*?\[{]" %)) parts)
-        rest-parts (drop (count fixed) parts)
-        root (str/join "/" fixed)
-        root (if (str/blank? root) "/" root)]
-    (cond (empty? rest-parts) (when (fs/directory? root) [root])
-          (fs/directory? root) (->> (fs/glob root (str/join "/" rest-parts) {:hidden true})
-                                    (filter fs/directory?)
-                                    (map str))
-          :else [])))
-
-(defn discover
-  "The directories holding a project file among those `projects` names, each
-  once whatever path names it: every directory matching a glob in :dirs, and
-  every line the :command prints. Returns {:dirs :problems}, a problem for a
-  command that fails, so a caller that deletes what no project uses can tell
-  a failed listing from an empty one."
-  [{:keys [dirs command]}]
-  (let [listed (when (seq command)
-                 (try
-                   (let [{:keys [exit out err]} (proc/run-command command)]
-                     (if (zero? exit)
-                       {:dirs (remove str/blank? (map str/trim (str/split-lines out)))}
-                       {:problems [(str (str/join " " command) " exited with " exit
-                                        (when-not (str/blank? err) (str ": " (str/trim err))))]}))
-                   (catch Exception e
-                     {:problems [(str (str/join " " command) " could not run: " (ex-message e))]})))
-        candidates (concat (mapcat (comp glob-dirs paths/expand-home) dirs) (:dirs listed))]
-    {:dirs (->> candidates
-                (filter #(and (fs/absolute? %) (fs/directory? %) (has-file? %)))
-                (map #(str (fs/canonicalize %)))
-                distinct
-                sort
-                vec)
-     :problems (vec (:problems listed))}))
 
 (defn files
   "The project files of `dir` that exist, shared before local."
@@ -166,7 +125,7 @@
   reached. Two groups giving one variable or command different values is an
   error, since neither has the better claim."
   [groups names]
-  (let [used (registry/reached-groups groups names)
+  (let [used (groups/reached-groups groups names)
         _ (doseq [group-name used
                   :let [ps (problems (select-keys (get groups group-name) [:env :commands]))]
                   :when (seq ps)]
@@ -188,23 +147,13 @@
                          used))]
     {:env (update-vals (gather :env "variable") second)
      :commands (update-vals (gather :commands "command") second)
-     :files (registry/group-files groups names)}))
+     :files (groups/group-files groups names)}))
 
 (defn- merge-limits
   "The :limits of `shared` with those of `local` over them, per command and
   per resource; false drops the limits of a command."
   [shared local]
   (merge-with (fn [a b] (if (and (map? a) (map? b)) (merge a b) b)) shared local))
-
-(defn ignored-by-git?
-  "Whether git ignores `file`: true or false inside a work tree, nil outside
-  one or without git."
-  [file]
-  (try
-    (let [{:keys [exit]} (bprocess/run ["git" "check-ignore" "--quiet" (str (fs/file-name file))]
-                                       {:dir (str (fs/parent file))})]
-      (case (long exit) 0 true 1 false nil))
-    (catch Exception _ nil)))
 
 (defn load-project
   "The project of `dir`: {:dir :files :packages :specs :env :commands :menu
@@ -213,9 +162,10 @@
   :commands the groups' with the project's own over them, :limits the
   project files' adjustments of the commands' limits, and :profiles those of
   the local file over those of the shared one. `ignored?` tells whether git
-  ignores a file, as ignored-by-git? does; a local file inside a work tree
-  that git does not ignore is warned about."
-  ([groups dir] (load-project groups dir ignored-by-git?))
+  ignores a file, as breto.proc/ignored-by-git? does; a local file inside a
+  work tree that git does not ignore is warned about. It is an argument so
+  that reading a project runs no program: the shell hook decides about a
+  project from its files alone."
   ([groups dir ignored?]
    (let [dir (str (fs/absolutize dir))
          shared-file (fs/path dir file-name)
@@ -232,7 +182,7 @@
      {:dir dir
       :files (vec (concat (files dir) (:files from-groups)))
       :packages names
-      :specs (registry/expand groups names)
+      :specs (groups/expand groups names)
       :env (merge (:env from-groups) (:env shared) (:env local))
       :commands commands
       :limits limits

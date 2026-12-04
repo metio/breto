@@ -2,48 +2,17 @@
 ;; SPDX-License-Identifier: 0BSD
 
 (ns breto.registry
-  "Package definitions, one EDN file per package, and groups of packages, one
-  @NAME.edn file per group, both read from the :registries directories. A
-  breto binary carries the definitions of its release, which come before
-  every directory."
+  "Package definitions, one EDN file per package, read from the :registries
+  directories. A breto binary carries the definitions of its release, which
+  come before every directory. Groups are breto.groups."
   (:require [babashka.fs :as fs]
             [breto.cargo :as cargo]
+            [breto.catalog :as catalog]
             [breto.edn-text :as edn-text]
+            [breto.groups :as groups]
             [breto.package :as package]
             [breto.platform :as platform]
-            [clojure.edn :as edn]
-            [clojure.java.io :as io]
             [clojure.string :as str]))
-
-(defn group-name?
-  "Whether `s` names a group, as @NAME."
-  [s]
-  (str/starts-with? s "@"))
-
-(def ^:private builtin-dir "breto/registry/")
-
-(defn builtin
-  "The files built into a breto binary, file name -> text, or nil when breto
-  runs from a checkout."
-  []
-  ;; The index is written by the build into breto's own jar, so it is read
-  ;; as clojure.edn reads trusted text.
-  (when-let [index (io/resource (str builtin-dir "index.edn"))]
-    (into (sorted-map)
-          (for [file (edn/read-string (slurp index))]
-            [file (slurp (io/resource (str builtin-dir file)))]))))
-
-(defn- entries
-  "[label file-name text] of every .edn file whose name `keep?` accepts:
-  those of `builtin` first, then those of `dirs` in order."
-  [builtin dirs keep?]
-  (concat (for [[file text] builtin :when (keep? file)]
-            [(str "breto:" file) file text])
-          (for [dir (filter fs/directory? dirs)
-                file (sort (fs/glob dir "*.edn"))
-                :let [file-name (str (fs/file-name file))]
-                :when (keep? file-name)]
-            [(str file) file-name (slurp (str file))])))
 
 (defn- read-file [[label file-name text]]
   (let [name (str (fs/strip-ext file-name))]
@@ -98,14 +67,18 @@
   before it, so an overlay can change a single key of an upstream package, or
   replaces it with :replace true. An overlay's :platforms entries are merged
   key by key into those of the definition it is merged over. Every definition is resolved
-  for `platform`."
-  [builtin dirs platform]
-  (let [merged (reduce (fn [acc pkg] (update acc (:name pkg) layer pkg))
-                       {}
-                       (map read-file (entries builtin dirs (complement group-name?))))]
-    (update-vals merged #(normalize platform %))))
-
-(declare load-groups expand package-of)
+  for `platform`. With `wanted`, a set of package names, only their files are
+  read: a registry holds thousands of definitions, and reading one costs
+  milliseconds, so a command that knows the packages it needs reads those."
+  ([builtin dirs platform] (load-registry builtin dirs platform nil))
+  ([builtin dirs platform wanted]
+   (let [keep? (if wanted
+                 #(contains? wanted (str (fs/strip-ext %)))
+                 (complement groups/group-name?))
+         merged (reduce (fn [acc pkg] (update acc (:name pkg) layer pkg))
+                        {}
+                        (map read-file (catalog/entries builtin dirs keep?)))]
+     (update-vals merged #(normalize platform %)))))
 
 (defn- sample-version
   "A version `pkg` can render a release for without asking upstream."
@@ -142,7 +115,7 @@
   links nothing on every platform, a group that is invalid or contains
   itself, and a group that pins a version a definition in `dir` revokes."
   [dir]
-  (let [read (for [entry (entries nil [dir] (complement group-name?))]
+  (let [read (for [entry (catalog/entries nil [dir] (complement groups/group-name?))]
                (try {:pkg (read-file entry)}
                     (catch clojure.lang.ExceptionInfo e {:problem (ex-message e)})))
         packages (keep :pkg read)
@@ -163,14 +136,14 @@
                           :when (not-any? :supported? results)
                           :when (every? (comp empty? :problems) results)]
                       (str name " has a release on no platform"))
-        groups (try (let [groups (load-groups [dir])]
-                      (doseq [name (keys groups)] (expand groups [name]))
+        groups (try (let [groups (groups/load-groups [dir])]
+                      (doseq [name (keys groups)] (groups/expand groups [name]))
                       [])
                     (catch clojure.lang.ExceptionInfo e [(ex-message e)]))
         defined (into {} (map (juxt :name identity)) packages)
-        revoked (for [[group-name {:keys [members]}] (sort (try (load-groups [dir]) (catch clojure.lang.ExceptionInfo _ {})))
+        revoked (for [[group-name {:keys [members]}] (sort (try (groups/load-groups [dir]) (catch clojure.lang.ExceptionInfo _ {})))
                       spec members
-                      :let [name (package-of spec)
+                      :let [name (groups/package-of spec)
                             version (when (not= name spec) (subs spec (inc (count name))))
                             pkg (get defined name)]
                       :when (and version pkg)
@@ -185,93 +158,6 @@
   (or (get registry name)
       (throw (ex-info (str "unknown package " name)
                       {:breto/problem :unknown-package :package name :known (sort (keys registry))}))))
-
-(defn- group-problems [{:keys [members]}]
-  (cond-> []
-    (not (and (vector? members) (seq members)))
-    (conj ":members must be a non-empty vector of package or group names")
-
-    (and (vector? members) (not (every? #(and (string? %) (not (str/blank? %))) members)))
-    (conj ":members must hold names as strings")))
-
-(defn load-groups
-  "Groups from `builtin`, the files built into breto, and `dirs`, keyed by
-  @NAME. A group in a later directory is merged over the one before it, so an
-  overlay can replace its :members."
-  ([dirs] (load-groups nil dirs))
-  ([builtin dirs]
-   (->> (entries builtin dirs group-name?)
-         (reduce (fn [acc [label file-name text]]
-                   (let [name (str (fs/strip-ext file-name))
-                         group (try (edn-text/read-text text)
-                                    (catch RuntimeException e
-                                      (throw (ex-info (str "invalid group " name ": " label " is not valid EDN: " (ex-message e))
-                                                      {:breto/problem :invalid-package :package name :files [label]
-                                                       :problems [(str "not valid EDN: " (ex-message e))]}))))]
-                     (update acc name #(-> (merge % (if (map? group) group {:members group}))
-                                           (update :files (fnil conj []) label)))))
-                 {})
-         (into {} (map (fn [[name group]]
-                         (when-let [problems (seq (group-problems group))]
-                           (throw (ex-info (str "invalid group " name ": " (str/join "; " problems))
-                                           {:breto/problem :invalid-package :package name
-                                            :files (:files group) :problems (vec problems)})))
-                         [name group]))))))
-
-(defn- package-of
-  "The package a spec names: PKG of PKG@VERSION."
-  [spec]
-  (first (str/split spec #"@(?=[^@]*$)" 2)))
-
-(defn expand
-  "`names` with every @group replaced by its members, recursively, keeping the
-  first occurrence of each package. A package `names` lists itself takes the
-  place of every group member of the same package, so its version wins over
-  the one a group pins."
-  [groups names]
-  (letfn [(walk [path name]
-            (if (group-name? name)
-              (let [group (or (get groups name)
-                              (throw (ex-info (str "unknown group " name)
-                                              {:breto/problem :unknown-group :group name
-                                               :known (sort (keys groups))})))]
-                (when (some #{name} path)
-                  (throw (ex-info (str "the group " name " contains itself: " (str/join " -> " (conj path name)))
-                                  {:breto/problem :invalid-package :package name :files (:files group)
-                                   :problems [(str "it contains itself through " (str/join " -> " (conj path name)))]})))
-                (mapcat #(walk (conj path name) %) (:members group)))
-              [name]))]
-    (let [direct (into {} (for [n names :when (not (group-name? n))] [(package-of n) n]))]
-      (->> (mapcat #(walk [] %) names)
-           (map #(get direct (package-of %) %))
-           (reduce (fn [[seen specs] spec]
-                     (if (contains? seen (package-of spec))
-                       [seen specs]
-                       [(conj seen (package-of spec)) (conj specs spec)]))
-                   [#{} []])
-           second))))
-
-(defn reached-groups
-  "The groups `names` uses, directly or through other groups, in the order
-  they are reached, each once."
-  [groups names]
-  (letfn [(walk [seen name]
-            (if (and (group-name? name) (not (some #{name} seen)))
-              (reduce walk (conj seen name) (get-in groups [name :members]))
-              seen))]
-    (reduce walk [] names)))
-
-(defn group-files
-  "The files defining the groups `names` uses, directly or through other
-  groups, in the order they are reached."
-  [groups names]
-  (letfn [(walk [seen name]
-            (if (and (group-name? name) (not (seen name)))
-              (let [group (get groups name)]
-                (reduce walk (conj seen name) (:members group)))
-              seen))]
-    (let [used (reduce walk #{} names)]
-      (vec (distinct (mapcat #(get-in groups [% :files]) (filter used (sort (keys groups)))))))))
 
 (def lock-file-name "breto.lock")
 

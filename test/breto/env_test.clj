@@ -7,6 +7,7 @@
             [breto.diagnose :as diagnose]
             [breto.env :as env]
             [breto.project :as project]
+            [breto.projects :as projects]
             [breto.store :as store]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
@@ -408,9 +409,9 @@
   (fs/create-dirs (path "real" "empty"))
   (fs/create-sym-link (path "link") (path "real"))
   (is (= {:dirs [(str (fs/canonicalize (path "real" "app")))] :problems []}
-         (project/discover {:dirs [(str (path "real") "/*") (str (path "link") "/*") (path "link" "app")]
+         (projects/discover {:dirs [(str (path "real") "/*") (str (path "link") "/*") (path "link" "app")]
                             :command ["echo" "relative/dir"]})))
-  (is (= {:dirs [] :problems []} (project/discover {}))))
+  (is (= {:dirs [] :problems []} (projects/discover {}))))
 
 (defn- user-dirs
   "The entries of `path` after the first `n` that the user can write to."

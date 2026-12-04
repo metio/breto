@@ -7,6 +7,8 @@
             [breto.support :as s]
             [breto.package :as package]
             [breto.platform :as platform]
+            [breto.catalog :as catalog]
+            [breto.groups :as groups]
             [breto.registry :as registry]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]))
@@ -94,11 +96,11 @@
       (spit (str (fs/path overlay "kind.edn")) "{:platforms {\"linux-x86_64\" {:asset \"kind-custom\"}}}")
       (is (= "kind-linux-amd64" (:asset (registry/lookup (registry/load-registry builtin [] "linux-x86_64") "kind"))))
       (is (= "kind-custom" (:asset (registry/lookup (registry/load-registry builtin [(str overlay)] "linux-x86_64") "kind"))))
-      (is (= ["kind"] (get-in (registry/load-groups builtin []) ["@k8s" :members])))
+      (is (= ["kind"] (get-in (groups/load-groups builtin []) ["@k8s" :members])))
       (finally (fs/delete-tree overlay)))))
 
 (deftest a-checkout-has-no-built-in-definitions
-  (is (nil? (registry/builtin))))
+  (is (nil? (catalog/builtin))))
 
 (deftest shared-keys-of-built-in-definitions-name-no-platform
   (let [token #"(?i)linux|darwin|macos|apple|windows|x86_64|x86-64|amd64|aarch64|arm64|x64|musl|gnu"
