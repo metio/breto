@@ -3,11 +3,27 @@
 
 (ns breto.check
   "Checks a definition against its upstream without downloading the release:
-  the asset must exist and something must be able to verify it."
+  the asset must exist and something must be able to verify it. A GitHub
+  asset uploaded before GitHub recorded digests, which nothing else verifies,
+  waits for a newer release instead of failing: install still refuses it,
+  and the next release is verified by its digest."
   (:require [breto.github :as github]
             [breto.install :as install]
             [breto.package :as package]
             [clojure.string :as str]))
+
+(def digest-era
+  "The instant from which GitHub records a digest for every uploaded release
+  asset. An asset uploaded earlier carries none, and only a newer release can
+  change that."
+  "2025-06-01T00:00:00Z")
+
+(defn pre-digest?
+  "Whether the GitHub `asset` was uploaded before GitHub recorded digests. An
+  asset whose upload time is unknown does not count."
+  [asset]
+  (let [created (:created_at asset)]
+    (boolean (and (string? created) (neg? (compare created digest-era))))))
 
 (defn- release-assets [io pkg release]
   (let [data (github/release io (get-in pkg [:source :github]) (:tag release))]
@@ -38,6 +54,7 @@
     (install/with-stage :check context
       (fn []
         (let [listed (atom nil)
+              waiting (atom nil)
               verified-by
               (if (install/github-asset? pkg artifact)
                 (let [{:keys [names data]} (release-assets io pkg release)
@@ -54,7 +71,10 @@
                     checksum-url (throw (ex-info (str "no checksum file at " checksum-url)
                                                  (assoc context :breto/problem :http-status :status 404
                                                         :stage :verify :url checksum-url :headers {})))
-                    :else nil))
+                    :else (let [asset (some #(when (= (:asset artifact) (:name %)) %) (:assets data))]
+                            (when (and (pre-digest? asset) (not (:signature artifact)))
+                              (reset! waiting (subs (:created_at asset) 0 10)))
+                            nil)))
                 (do (when-not ((:exists? io) (:url artifact))
                       (throw (ex-info (str "no asset at " (:url artifact))
                                       (assoc context :breto/problem :http-status :status 404
@@ -80,6 +100,7 @@
           (cond-> (cond
             verified-by {:package (:name pkg) :version version :status :checked :verified-by verified-by}
             (false? (:verify pkg true)) {:package (:name pkg) :version version :status :checked :verified-by :none}
+            @waiting {:package (:name pkg) :version version :status :waiting :uploaded @waiting}
             :else (throw (ex-info (str (:name pkg) " " version ": nothing can verify " (:asset artifact))
                                   (cond-> (assoc context :breto/problem :unverifiable)
                                     @listed (assoc :assets (vec (sort @listed)))))))
