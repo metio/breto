@@ -84,19 +84,23 @@
   old one atomically, so a tool running meanwhile reads one or the other. It
   is written last, once the links are in place, and the markers of the
   files' times after it. When the files changed since they were read, as an
-  edit during a long install does, no stamp is written: the old one stays
-  stale and the next run links again; a file that could not be hashed, read
-  or recorded alike, leaves it stale the same way. Returns the stamp's path,
-  or nil when it was left alone."
+  edit during a long install does, no stamp is written and the old one is
+  removed, since it described links this run has just replaced: the next run
+  links again. A file that could not be hashed, read or recorded alike leaves
+  the project without a stamp the same way. The caller holds the lock of the
+  environment, so the links and the stamp come from the same run. Returns the
+  stamp's path, or nil when there is none."
   [config dir inputs]
   (let [stamp (stamp-path config dir)
         recorded (if (contains? inputs :digest) (:digest inputs) (digest inputs))]
-    (when (and recorded (= recorded (digest inputs)))
-      (fs/create-dirs (fs/parent stamp))
-      ;; A stamp lost in a crash only makes the next run link again.
-      (bfs/atomic-write! (fs/absolutize stamp) recorded {:fsync? false})
-      (mark! stamp inputs)
-      (str stamp))))
+    (if (and recorded (= recorded (digest inputs)))
+      (do
+        (fs/create-dirs (fs/parent stamp))
+        ;; A stamp lost in a crash only makes the next run link again.
+        (bfs/atomic-write! (fs/absolutize stamp) recorded {:fsync? false})
+        (mark! stamp inputs)
+        (str stamp))
+      (do (fs/delete-if-exists stamp) nil))))
 
 (defn fresh?
   "Whether the links of the project at `dir` were made from exactly `inputs`."
@@ -109,7 +113,8 @@
 
 (defn touch!
   "Marks the stamp of the project at `dir` as current for `inputs`, files
-  rewritten with the content they had."
+  rewritten with the content they had. The caller holds the lock of the
+  environment, as for stamp!."
   [config dir inputs]
   (let [stamp (stamp-path config dir)]
     (fs/set-last-modified-time stamp (java.nio.file.attribute.FileTime/from (java.time.Instant/now)))

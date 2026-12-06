@@ -430,6 +430,8 @@
     false],
    "envs" [:dir],
    "envs/<env>" [:dir],
+   "envs/<env>/.lock" [:file "" false],
+   "envs/<env>/.lock-holder" [:file "<pid>" false],
    "envs/<env>/bin" [:dir],
    "envs/<env>/bin/alpha" [:link "<root>/envs/<env>/tools/alpha"],
    "envs/<env>/bin/hi" [:link "<root>/envs/<env>/commands/hi"],

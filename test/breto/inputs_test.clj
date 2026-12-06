@@ -283,6 +283,16 @@
         (is (some? (inputs/stamp! c (path "app") snapshot)))
         (is (inputs/fresh? c (path "app") (current "app")))))))
 
+(deftest links-made-from-an-old-load-remove-the-stamp-another-run-wrote
+  (write! "app" ".breto.edn" "{}")
+  (let [c (cfg)
+        old (inputs/loaded (current "app"))]
+    (write! "app" ".breto.edn" "{:packages [\"go\"]}")
+    (is (some? (inputs/stamp! c (path "app") (inputs/loaded (current "app")))) "another run links the new content")
+    (is (nil? (inputs/stamp! c (path "app") old)) "this run then replaces those links with the old content")
+    (is (not (fs/exists? (inputs/stamp-path c (path "app")))))
+    (is (not (inputs/fresh? c (path "app") (current "app"))))))
+
 (deftest the-shell-test-sees-a-file-replaced-by-an-older-one
   (write! "old" ".breto.edn" "{}")
   (let [recorded (current "old")

@@ -10,6 +10,24 @@
 (defn- advice [data probes]
   (str/join "\n" (:advice (diagnose/diagnose (ex-info "failed" data) probes))))
 
+(deftest a-failed-file-operation-names-the-file-and-the-cause
+  (let [e (try (babashka.fs/delete "/nonexistent-breto-test/stamp.d/0123") nil (catch Exception e e))
+        d (diagnose/diagnose e {})]
+    (is (= "/nonexistent-breto-test/stamp.d/0123: it does not exist (NoSuchFileException)" (:message d))))
+  (testing "inside another failure, it becomes a fact"
+    (let [e (ex-info "wrapped" {} (try (babashka.fs/delete "/nonexistent-breto-test/x") nil (catch Exception e e)))
+          d (diagnose/diagnose e {})]
+      (is (= "wrapped" (:message d)))
+      (is (some #(str/includes? % "/nonexistent-breto-test/x: it does not exist") (:facts d))))))
+
+(deftest an-environment-that-cannot-be-linked-names-it
+  (let [d (diagnose/diagnose (ex-info "could not link the environment of /p: /e/stamp.d/1: it does not exist (NoSuchFileException)"
+                                      {:breto/problem :env-unwritable :project "/p" :env "/e"})
+                             {})]
+    (is (str/includes? (:summary d) "/p"))
+    (is (str/includes? (:summary d) "/e"))
+    (is (str/includes? (:message d) "/e/stamp.d/1: it does not exist"))))
+
 (deftest a-missing-asset-names-the-closest-one-as-a-template
   (let [probes {:assets (fn [repo tag]
                           (is (= ["ulyssa/iamb" "v0.13.1"] [repo tag]))
