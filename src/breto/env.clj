@@ -8,6 +8,7 @@
   into a bin directory of the project's own, which goes in front of PATH
   while working on it."
   (:require [babashka.fs :as fs]
+            [breto.filelock :as filelock]
             [breto.project :as project]
             [briko.shell :as shell]
             [breto.store :as store]
@@ -30,6 +31,16 @@
 
 (defn bin-dir [config project-dir]
   (fs/path (env-dir config project-dir) "bin"))
+
+(defn with-lock
+  "Runs `f` holding the lock of the environment of the project at
+  `project-dir`, so runs that link the same project, such as several tools
+  started at once in a fresh checkout, take turns: what one run links and the
+  stamp it writes describe the same project files, and no run removes a file
+  another is still writing. Linking takes moments, so a run waits for the lock
+  without saying so."
+  [config project-dir f]
+  (filelock/with-lock (env-dir config project-dir) (fn [_]) f))
 
 (defn selection-path
   "The file holding which option of each profile the project at

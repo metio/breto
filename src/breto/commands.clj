@@ -16,6 +16,7 @@
             [breto.draft :as draft]
             [breto.edn-text :as edn-text]
             [breto.env :as env]
+            [breto.fs-failure :as fs-failure]
             [breto.github :as github]
             [breto.hooks :as hooks]
             [breto.inputs :as inputs]
@@ -458,6 +459,29 @@
      :vars (merge vars (run/render-env (:env proj) template) (:vars selection))
      :warnings (:warnings selection)}))
 
+(defn- link-project!
+  "Links the bin directory of `proj` and stamps its environment with the
+  project files it was linked from, holding the environment's lock, so a run
+  linking the same project at the same time waits instead of removing what
+  this one writes. A file operation that fails names the file and the cause.
+  Returns {:bin :vars :warnings}."
+  [{:keys [config] :as ctx} proj]
+  (let [dir (:dir proj)]
+    (try
+      (env/with-lock config dir
+        (fn []
+          (let [{:keys [links homes vars warnings]} (project-setup ctx proj)
+                bin (env/link! config dir links homes)]
+            (inputs/stamp! config dir (:inputs proj))
+            {:bin bin :vars vars :warnings warnings})))
+      (catch Exception e
+        (if-let [what (fs-failure/describe e)]
+          (throw (ex-info (str "could not link the environment of " dir ": " what)
+                          {:breto/problem :env-unwritable :project (str dir)
+                           :env (str (env/env-dir config dir))}
+                          e))
+          (throw e))))))
+
 (defn- project-install
   "install! options for a version a project needs: installed beside the
   active one, not in its place, and expected in a registry lock file when it
@@ -491,10 +515,8 @@
                0)]
     (if (pos? code)
       (assoc proj :code code)
-      (let [{:keys [links homes vars] :as setup} (project-setup ctx proj)
-            _ (binding [*out* *err*] (run! #(println (str "[WARN] " %)) (:warnings setup)))
-            bin (env/link! config dir links homes)]
-        (inputs/stamp! config dir (:inputs proj))
+      (let [{:keys [vars bin warnings]} (link-project! ctx proj)]
+        (binding [*out* *err*] (run! #(println (str "[WARN] " %)) warnings))
         (assoc proj :code 0 :vars vars :bin bin)))))
 
 (defn- declared-links
@@ -773,7 +795,12 @@
                        (:specs proj))
         code (cond
                (nil? dir) 0
-               (and (not revoked?) (inputs/fresh? config dir current)) (do (inputs/touch! config dir current) 0)
+               (and (not revoked?)
+                    (env/with-lock config dir
+                      #(when (inputs/fresh? config dir current)
+                         (inputs/touch! config dir current)
+                         true)))
+               0
                (not (= :allowed (trust/status (trust-store ctx) groups dir)))
                (throw (ex-info (str "the project files of " dir " changed and are not allowed")
                                {:breto/problem :not-allowed :dir dir}))
@@ -819,9 +846,7 @@
         (try
           (let [targets (project-targets config registry p)]
             (if (every? second targets)
-              (let [{:keys [links homes]} (project-setup ctx p)]
-                (env/link! config (:dir p) links homes)
-                (inputs/stamp! config (:dir p) (:inputs p)))
+              (link-project! ctx p)
               (println (str "[WARN] project " (:dir p) " keeps its links: "
                             (str/join ", " (map first (remove second targets))) " not installed"))))
           (catch Exception e

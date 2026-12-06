@@ -6,6 +6,8 @@
             [babashka.process :as process]
             [breto.diagnose :as diagnose]
             [breto.env :as env]
+            [breto.inputs :as inputs]
+            [breto.main :as main]
             [breto.project :as project]
             [breto.projects :as projects]
             [breto.store :as store]
@@ -461,6 +463,50 @@
     (run! deref runs)
     (is (= #{"a" "b"}
            (set (map (comp str fs/file-name) (fs/list-dir (fs/parent (get (env/write-commands! config project scripts) "a")))))))))
+
+(deftest concurrent-runs-set-up-a-fresh-environment-without-failing
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))]
+    (s/breto! cfg ["install" "alpha"] {:io io})
+    (project! "app" ["alpha"])
+    (is (= 0 (:code (env! io "app"))))
+    (fs/delete-tree (path "envs"))
+    (let [start (java.util.concurrent.CountDownLatch. 1)
+          runs (doall (for [_ (range 8)]
+                        (future
+                          (.await start)
+                          (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
+                            (vec (for [_ (range 10)]
+                                   (try (main/run ["--config" (path "config.edn") "env" "--dir" (path "app")] {:io io})
+                                        (catch Exception e (str (class e) ": " (ex-message e))))))))))]
+      (.countDown start)
+      (let [results (mapcat deref runs)]
+        (is (= [0] (distinct results)) (str "every run links the project: " (vec (remove #{0} results))))))
+    (testing "the stamp and its markers describe the project files"
+      (let [stamp (inputs/stamp-path {:env-dir (path "envs")} (path "app"))]
+        (is (fs/regular-file? stamp))
+        (is (= 1 (count (fs/list-dir (str stamp ".d")))))))))
+
+(deftest a-run-linking-a-project-waits-for-another-process-linking-it
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))]
+    (s/breto! cfg ["install" "alpha"] {:io io})
+    (project! "app" ["alpha"])
+    (is (= 0 (:code (env! io "app"))))
+    (let [ready (path "ready")
+          held-ms 1500
+          holder (process/process {:err :inherit}
+                                  "bb" "-cp" (s/absolute-classpath) "-e"
+                                  (str "(require '[breto.env :as env])"
+                                       "(env/with-lock " (pr-str {:env-dir (path "envs")}) " " (pr-str (path "app"))
+                                       "  #(do (spit " (pr-str ready) " \"\") (Thread/sleep " held-ms ")))"))
+          _ (loop [n 0] (when (and (< n 200) (not (fs/exists? ready))) (Thread/sleep 50) (recur (inc n))))
+          started (System/currentTimeMillis)
+          {:keys [code]} (env! io "app")]
+      (is (fs/exists? ready) "the other process holds the lock")
+      (is (= 0 code))
+      (is (> (- (System/currentTimeMillis) started) 300) "the run waited for the other process")
+      @holder)))
 
 (deftest commands-are-executable-scripts-that-replace-a-link-in-their-place
   (let [config {:store (path "store") :env-dir (path "envs")}

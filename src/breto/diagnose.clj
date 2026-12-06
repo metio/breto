@@ -6,6 +6,7 @@
   it. Follow-up lookups come in as `probes`, so a diagnosis can be computed
   offline; a probe that fails is ignored rather than hiding the original error."
   (:require [briko.version :as version]
+            [breto.fs-failure :as fs-failure]
             [breto.github :as github]
             [breto.package :as package]
             [clojure.string :as str])
@@ -739,6 +740,12 @@
             (seq invalid) (conj (str "Names breto refuses as file names: " (str/join ", " invalid))))
    :advice ["Correct :scheme or :collections; tlmgr info --list collections of that year names them."]})
 
+(defmethod explain :env-unwritable [{:keys [project env]} _]
+  {:summary (str "breto could not link the environment of " project " in " env ".")
+   :facts []
+   :advice ["Another program may have changed that directory meanwhile; run the command again."
+            (str "If it fails again, check that " env " and the directories above it are yours and writable, and rerun with --debug.")]})
+
 (defmethod explain :default [_ _]
   {:summary "breto failed in a way it has no explanation for."
    :facts []
@@ -750,8 +757,11 @@
   [e probes]
   (let [data (if (instance? clojure.lang.ExceptionInfo e) (ex-data e) {})
         explanation (try (explain data probes)
-                         (catch Exception _ (explain {} probes)))]
-    (assoc explanation
-           :message (ex-message e)
+                         (catch Exception _ (explain {} probes)))
+        file (fs-failure/find-in e)]
+    (assoc (cond-> explanation
+             (and file (nil? (:breto/problem data)) (not (identical? file e)))
+             (update :facts conj (str "A file operation failed on " (fs-failure/describe file))))
+           :message (or (fs-failure/describe e) (ex-message e))
            :problem (:breto/problem data)
            :stage (:stage data))))
