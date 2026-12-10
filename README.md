@@ -373,10 +373,12 @@ A registry directory can hold a `breto.lock` with the hash of every version its 
 | --- | --- | --- | --- |
 | `:installed` | after each package that was installed and activated | `{package}`, `{version}`, `{command}` | `{package} {version} installed` |
 | `:failed` | after each package that failed | `{package}`, `{version}`, `{stage}`, `{summary}`, `{command}` | `{summary}` |
-| `:finished` | once at the end of the run, also when nothing changed | `{summary}`, `{installed}`, `{failed}`, `{current}`, `{command}` | `{summary}`, such as `breto update: 60 up to date, 2 installed` |
+| `:finished` | once at the end of the run, when at least one package was installed or failed | `{summary}`, `{installed}`, `{failed}`, `{current}`, `{command}` | `{summary}`, such as `breto update: 60 up to date, 2 installed` |
 | `:locked` | after a command rewrote `:lockfile` because its content changed; never after a dry run | `{lockfile}`, `{command}` | `{lockfile} updated` |
 
 The `:locked` hook can commit the lock file where it is shared, for example in a dotfiles repository that other machines pull: `["git" "-C" "/home/me/dotfiles" "commit" "--message=chore: update breto.lock" "--" "breto.lock"]`, or a script that also pushes. It runs while breto still holds the store lock.
+
+A run that found every package up to date, or had nothing to do, runs no `:finished` hook, so a timer that runs `breto update` every hour notifies only when something happened. A failure always fires it. `breto report` shows the last run of each command either way. `update` and `sync` install the published registries, the named packages and the missing versions of projects in separate batches, and each batch that installed or failed something runs its own `:finished` hook.
 
 Every placeholder value is also in the hook's environment as `BRETO_<NAME>`, e.g. `BRETO_PACKAGE`, so a script can read them without arguments. A `:notify` hook additionally gets `{title}`, `{message}` and `{urgency}`. A run that stops before it reaches any package, for example on a broken definition, runs no hooks.
 
@@ -783,6 +785,10 @@ Version 0.0.11 installs `iamb-x86_64-unknown-linux-musl.tgz` with one leading co
 Versions compare by their runs of digits and letters, with numbers compared numerically, so `0.0.13` follows `0.0.12` and `2026.9` follows `2025.12`.
 
 ## Upgrading
+
+### Finished hook (releases from 2026-12-10)
+
+The `:finished` hook no longer runs after a run that found every package up to date or had nothing to do; it runs when at least one package was installed or failed. A `:finished :notify` stops sending "N up to date" notifications and needs no change. A `:finished` command that has to run after every run, for example to record that the run happened, gets no call on those runs; `breto report` shows the last run of each command instead.
 
 ### Project allowance (releases from 2026-11-30)
 

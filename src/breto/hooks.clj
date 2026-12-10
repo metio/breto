@@ -3,7 +3,8 @@
 
 (ns breto.hooks
   "Commands that install and update run on their events: a package installed,
-  a package failed, the run finished, and any command that changes the store
+  a package failed, the run finished having installed or failed something,
+  and any command that changes the store
   on rewriting the lock file. A hook is a vector of a program and its
   arguments whose {placeholders} are filled from the event; the same values are
   in BRETO_* environment variables. Hooks never run through a shell, so a
@@ -110,6 +111,14 @@
     (:installed :failed) {:event (name event) :command command :package package :version (or version "")
                           :stage (or (some-> (:stage diagnosis) name) "") :summary (or (:summary diagnosis) "")}))
 
+(defn finished?
+  "Whether the :finished hook fires after `results`: when at least one
+  result is anything but up to date. A run that found every package current,
+  or had nothing to do, changed nothing worth reporting; a status this
+  namespace does not know counts as news."
+  [results]
+  (boolean (some #(not= :current (:status %)) results)))
+
 (defn- finished-vars [command results]
   (let [counts (frequencies (map :status results))]
     {:event "finished" :command command :summary (report/summary-line command results)
@@ -166,5 +175,6 @@
                         :installed (fire :installed (event-vars command :installed result))
                         :failed (fire :failed (event-vars command :failed result))
                         nil))
-          :end (fire :finished (finished-vars command @results))
+          :end (when (finished? @results)
+                 (fire :finished (finished-vars command @results)))
           nil)))))
