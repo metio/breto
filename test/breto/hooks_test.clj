@@ -72,13 +72,18 @@
 
 (defn- kind-world []
   (let [binary (s/file! "kind" "#!/bin/sh\necho kind\n")
-        url "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64"]
+        url "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64"
+        other (s/file! "other" "#!/bin/sh\necho other\n")
+        other-url "https://github.com/acme/other/releases/download/v1.0.0/other"]
     (s/define! "kind" {:source {:github "kubernetes-sigs/kind"} :asset "kind-linux-amd64"
                        :checksum "{asset}.sha256sum"})
+    (s/define! "other" {:source {:github "acme/other"} :asset "other" :checksum "{asset}.sha256sum"})
     (s/define! "gone" {:source {:github "acme/gone"} :asset "gone"})
-    (s/fake-io {url binary}
+    (s/fake-io {url binary other-url other}
                {"https://github.com/kubernetes-sigs/kind/releases/latest" "{\"tag_name\":\"v0.33.0\"}"
-                (str url ".sha256sum") (str (s/sha256 binary) "  kind-linux-amd64\n")}
+                (str url ".sha256sum") (str (s/sha256 binary) "  kind-linux-amd64\n")
+                "https://github.com/acme/other/releases/latest" "{\"tag_name\":\"v1.0.0\"}"
+                (str other-url ".sha256sum") (str (s/sha256 other) "  other\n")}
                (atom []))))
 
 (defn- update! [config run-hook]
@@ -102,6 +107,34 @@
     (is (every? #(= 30 (:timeout %)) @calls))
     (is (str/blank? err))))
 
+(deftest finished-fires-only-when-something-was-installed-or-failed
+  (is (false? (hooks/finished? [])))
+  (is (false? (hooks/finished? [{:status :current} {:status :current :warnings ["superseded"]}])))
+  (is (true? (hooks/finished? [{:status :current} {:status :installed}])))
+  (is (true? (hooks/finished? [{:status :current} {:status :failed}])))
+  (is (true? (hooks/finished? [{:status :installed} {:status :failed}])))
+  (is (true? (hooks/finished? [{:status :current} {:status :something-new}])))
+  (is (true? (hooks/finished? [{:package "x"}]))))
+
+(defn- finished-calls [config]
+  (let [calls (atom [])]
+    (update! (merge {:hooks {:finished ["end" "{installed}" "{failed}" "{current}"]}} config)
+             (fn [inv] (swap! calls conj (:command inv)) {:exit 0 :err ""}))
+    @calls))
+
+(deftest finished-stays-quiet-when-every-package-is-up-to-date
+  (is (= [["end" "1" "0" "0"]] (finished-calls {:packages ["kind"]})))
+  (is (= [] (finished-calls {:packages ["kind"]}))))
+
+(deftest finished-fires-for-an-install-among-current-packages
+  (is (= [["end" "1" "0" "0"]] (finished-calls {:packages ["kind"]})))
+  (is (= [["end" "1" "0" "1"]] (finished-calls {:packages ["kind" "other"]}))))
+
+(deftest finished-fires-for-a-failure-alone-and-among-current-packages
+  (is (= [["end" "0" "1" "0"]] (finished-calls {:packages ["gone"]})))
+  (is (= [["end" "1" "1" "0"]] (finished-calls {:packages ["kind" "gone"]})))
+  (is (= [["end" "0" "1" "1"]] (finished-calls {:packages ["kind" "gone"]}))))
+
 (deftest failing-hooks-warn-without-failing-the-update
   (testing "a non-zero exit"
     (let [{:keys [code err out]} (update! {:packages ["kind"] :hooks {:installed ["on"]}}
@@ -110,13 +143,14 @@
       (is (str/includes? out "[OK] kind 0.33.0 installed"))
       (is (str/includes? err "[WARN] the hook on exited with 3: no session bus"))))
   (testing "a timeout"
-    (let [{:keys [err]} (update! {:packages ["kind"] :hooks {:finished ["on"]} :hook-timeout 5}
+    (let [{:keys [err]} (update! {:packages ["gone"] :hooks {:finished ["on"]} :hook-timeout 5}
                                  (constantly {:exit nil :err "" :timed-out true}))]
       (is (str/includes? err "ran longer than 5 seconds"))))
   (testing "a program that cannot start"
-    (let [{:keys [code err]} (update! {:packages ["kind"] :hooks {:finished ["on"]}}
+    (let [{:keys [code err]} (update! {:packages ["other"] :hooks {:installed ["on"] :finished ["on"]}}
                                       (fn [_] (throw (java.io.IOException. "Cannot run program \"on\""))))]
       (is (= 0 code))
+      (is (str/includes? err "the installed hook did not run: Cannot run program"))
       (is (str/includes? err "the finished hook did not run: Cannot run program")))))
 
 (deftest invalid-settings-disable-hooks-with-one-warning
