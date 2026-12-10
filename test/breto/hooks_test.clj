@@ -2,7 +2,8 @@
 ;; SPDX-License-Identifier: 0BSD
 
 (ns breto.hooks-test
-  (:require [breto.config :as config]
+  (:require [breto.commands]
+            [breto.config :as config]
             [breto.doctor :as doctor]
             [breto.hooks :as hooks]
             [breto.proc :as proc]
@@ -134,6 +135,25 @@
   (is (= [["end" "0" "1" "0"]] (finished-calls {:packages ["gone"]})))
   (is (= [["end" "1" "1" "0"]] (finished-calls {:packages ["kind" "gone"]})))
   (is (= [["end" "0" "1" "1"]] (finished-calls {:packages ["kind" "gone"]}))))
+
+(deftest finished-fires-when-the-command-stops-after-a-batch
+  (let [calls (atom [])
+        thrown (with-redefs [breto.commands/retire-revoked (fn [_] (throw (ex-info "the store broke" {})))]
+                 (try (update! {:hooks {:failed ["fail" "{package}"] :finished ["end" "{installed}" "{failed}"]}}
+                               (fn [inv] (swap! calls conj (:command inv)) {:exit 0 :err ""}))
+                      nil
+                      (catch clojure.lang.ExceptionInfo e (ex-message e))))]
+    (is (= "the store broke" thrown))
+    (is (= [["fail" "gone"] ["end" "1" "1"]] @calls))))
+
+(deftest a-command-without-batches-reports-invalid-settings-nowhere
+  (let [{:keys [code err]} (update! {:hooks {:installed "on"}} (constantly {:exit 0 :err ""}))]
+    (is (= 1 code))
+    (is (= 1 (count (re-seq #"no hooks run" err)))))
+  (let [err (java.io.StringWriter.)]
+    (binding [*err* err]
+      (s/breto! {:hooks {:installed "on"}} ["list"] {:io (assoc (kind-world) :run-hook (constantly {:exit 0}))}))
+    (is (not (str/includes? (str err) "no hooks run")))))
 
 (deftest failing-hooks-warn-without-failing-the-update
   (testing "a non-zero exit"

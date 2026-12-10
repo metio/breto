@@ -262,3 +262,35 @@
     (is (= 0 code) out)
     (is (= "2026.1.1" (store/current-version {:store (s/path "store")} "registry-codeberg.org-acme-defs")))
     (is (some #(and (= "verify-blob" (second %)) (some #{"https://ci.example.org/defs"} %)) @calls))))
+
+(defn- finished-calls
+  "The hook calls of two runs of breto update without arguments, which install
+  the published registry and the packages in separate batches."
+  [config]
+  (let [calls (atom [])
+        hooked (merge {:hooks {:finished ["end" "{installed}" "{failed}" "{current}" "{summary}"]}} config)
+        run! #(let [{:keys [files texts]} (world)]
+                (reset! calls [])
+                (binding [*err* (java.io.StringWriter.)]
+                  (s/breto! (merge {:registries [entry]} hooked) ["update"]
+                            {:io (assoc (s/fake-io files texts (atom []))
+                                        :run (constantly {:exit 0 :out "" :err "Verified OK"})
+                                        :which {"cosign" "/usr/bin/cosign"}
+                                        :run-hook (fn [inv] (swap! calls conj (:command inv)) {:exit 0 :err ""}))}))
+                @calls)]
+    [(run!) (run!)]))
+
+(deftest an-update-in-several-batches-finishes-once
+  (let [[first-run second-run] (finished-calls {:packages ["@lint"]})]
+    (is (= [["end" "2" "0" "0" "breto update: 2 installed"]] first-run)
+        "the registry and its tool were installed in two batches")
+    (is (= [] second-run) "every batch found its packages up to date")))
+
+(deftest a-failure-in-any-batch-finishes-the-update
+  (s/define! "gone" {:source {:github "acme/gone"} :asset "gone"})
+  (let [[first-run second-run] (finished-calls {:packages ["@lint" "gone"]
+                                                :registries [entry (s/path "packages")]})]
+    (is (= [["end" "2" "1" "0"]] (map #(subvec % 0 4) first-run)))
+    (is (= [["end" "0" "1" "2"]] (map #(subvec % 0 4) second-run))
+        "the registry batch found everything current, the package batch failed")
+    (is (str/includes? (peek (first second-run)) "2 up to date"))))

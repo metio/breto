@@ -90,13 +90,19 @@
      :os (System/getProperty "os.name")
      :which #(some-> (fs/which %) str)}))
 
-(defn- hook-listener
-  "Runs the configured hooks on the events of `command`; without a hook runner
-  in the io, none."
+(defn hook-session
+  "The hooks of one run of `command`, kept in the context under
+  :hook-session; nil without a hook runner in the io. The runner makes one per
+  command and runs its :finished hook once the command ends, so a command
+  that installs in several batches notifies once."
   [{:keys [config] :as ctx} command]
-  (if-let [deps (hook-deps ctx)]
-    (hooks/listener config command deps)
-    (fn [_])))
+  (hooks/session config command (hook-deps ctx)))
+
+(defn- hook-listener
+  "Runs the per-package hooks of the run on the events of one batch under
+  `command`; without a hook session in the context, none."
+  [{:keys [hook-session]} command]
+  (hooks/listener hook-session command))
 
 (defn locked!
   "Runs the :locked hook after `command` rewrote the lock file at `path`."

@@ -14,6 +14,7 @@
             [breto.config :as config]
             [breto.diagnose :as diagnose]
             [breto.groups :as groups]
+            [breto.hooks :as hooks]
             [breto.http :as http]
             [breto.lockfile :as lockfile]
             [breto.platform :as platform]
@@ -248,11 +249,20 @@
   context, which is how tests swap the network and the display."
   [command f args opts overrides]
   (recording-aborts command
-   #(let [ctx (with-registry (merge (context opts) overrides) command)
-          chosen? (and (= "install" command) (empty? args))
-          args (if chosen? (commands/install-args ctx args) args)]
-      (if (and chosen? (empty? args))
-        (do (println "Nothing chosen.") 0)
-        (let [code (locked (assoc ctx :chosen? chosen?) command args (fn [ctx] (f ctx args)))]
-          (settle! command)
-          code)))))
+   #(let [ctx (merge (context opts) overrides)
+          session (commands/hook-session ctx command)]
+      ;; every batch of the command, the registry installs before it
+      ;; included, keeps its results in the session; :finished runs once
+      ;; over all of them, also when the command stops with an exception
+      ;; after a batch, so a failure that batch reported still notifies
+      (try
+        (let [ctx (with-registry (assoc ctx :hook-session session) command)
+              chosen? (and (= "install" command) (empty? args))
+              args (if chosen? (commands/install-args ctx args) args)]
+          (if (and chosen? (empty? args))
+            (do (println "Nothing chosen.") 0)
+            (let [code (locked (assoc ctx :chosen? chosen?) command args (fn [ctx] (f ctx args)))]
+              (settle! command)
+              code)))
+        (finally
+          (hooks/finished! session))))))
