@@ -373,12 +373,12 @@ A registry directory can hold a `breto.lock` with the hash of every version its 
 | --- | --- | --- | --- |
 | `:installed` | after each package that was installed and activated | `{package}`, `{version}`, `{command}` | `{package} {version} installed` |
 | `:failed` | after each package that failed | `{package}`, `{version}`, `{stage}`, `{summary}`, `{command}` | `{summary}` |
-| `:finished` | once at the end of the run, when at least one package was installed or failed | `{summary}`, `{installed}`, `{failed}`, `{current}`, `{command}` | `{summary}`, such as `breto update: 60 up to date, 2 installed` |
+| `:finished` | once at the end of the command, when at least one package of any of its batches was installed or failed | `{summary}`, `{installed}`, `{failed}`, `{current}`, `{command}` | `{summary}`, such as `breto update: 60 up to date, 2 installed` |
 | `:locked` | after a command rewrote `:lockfile` because its content changed; never after a dry run | `{lockfile}`, `{command}` | `{lockfile} updated` |
 
 The `:locked` hook can commit the lock file where it is shared, for example in a dotfiles repository that other machines pull: `["git" "-C" "/home/me/dotfiles" "commit" "--message=chore: update breto.lock" "--" "breto.lock"]`, or a script that also pushes. It runs while breto still holds the store lock.
 
-A run that found every package up to date, or had nothing to do, runs no `:finished` hook, so a timer that runs `breto update` every hour notifies only when something happened. A failure always fires it. `breto report` shows the last run of each command either way. `update` and `sync` install the published registries, the named packages and the missing versions of projects in separate batches, and each batch that installed or failed something runs its own `:finished` hook.
+A run that found every package up to date, or had nothing to do, runs no `:finished` hook, so a timer that runs `breto update` every hour notifies only when something happened. A failure always fires it. `breto report` shows the last run of each command either way. `update` and `sync` install the published registries, the named packages and the missing versions of projects in separate batches, and `install`, `test`, `env`, `run` and `exec` install a missing published registry before their packages; the `:finished` hook runs once per command, after the store lock is released, and its `{summary}`, `{installed}`, `{failed}` and `{current}` count the packages of every batch. A command that stops with an error after a batch still runs it for the packages that batch installed or failed.
 
 Every placeholder value is also in the hook's environment as `BRETO_<NAME>`, e.g. `BRETO_PACKAGE`, so a script can read them without arguments. A `:notify` hook additionally gets `{title}`, `{message}` and `{urgency}`. A run that stops before it reaches any package, for example on a broken definition, runs no hooks.
 
@@ -785,6 +785,10 @@ Version 0.0.11 installs `iamb-x86_64-unknown-linux-musl.tgz` with one leading co
 Versions compare by their runs of digits and letters, with numbers compared numerically, so `0.0.13` follows `0.0.12` and `2026.9` follows `2025.12`.
 
 ## Upgrading
+
+### Finished hook once per command (releases after 2026.12.10203533)
+
+The `:finished` hook runs once per command instead of once per batch. A `breto update` or `breto sync` that installed something in more than one batch, such as a published registry and the packages it defines, sends one notification whose `{summary}` and counts cover the whole command, where it sent one per batch before. The hook now runs after breto released the store lock, and so after the `:locked` hook. No configuration needs to change.
 
 ### Finished hook (releases from 2026-12-10)
 

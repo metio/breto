@@ -3,8 +3,8 @@
 
 (ns breto.hooks
   "Commands that install and update run on their events: a package installed,
-  a package failed, the run finished having installed or failed something,
-  and any command that changes the store
+  a package failed, the command finished having installed or failed
+  something in any of its batches, and any command that changes the store
   on rewriting the lock file. A hook is a vector of a program and its
   arguments whose {placeholders} are filled from the event; the same values are
   in BRETO_* environment variables. Hooks never run through a shell, so a
@@ -153,28 +153,52 @@
   (when (empty? (problems config))
     (fire! config :locked {:event "locked" :command command :lockfile (str lockfile)} deps)))
 
+(defn session
+  "The hooks of one run of `command`, which may install in several batches:
+  `listener` makes the progress callback of each batch, and `finished!` runs
+  the :finished hook once over the results of all of them. nil without
+  `deps`, that is without a hook runner."
+  [config command deps]
+  (when deps
+    {:config config :command command :deps deps
+     :problems (problems config) :results (atom []) :warned (atom false)}))
+
+(defn- runs-hooks?
+  "Whether `session` runs hooks: its settings are valid and name at least
+  one."
+  [{:keys [config problems] :as session}]
+  (boolean (and session (empty? problems) (seq (:hooks config)))))
+
+(defn- warn-once!
+  "Reports the invalid settings of `session` once per run, on its first
+  batch, so a command that installs nothing stays quiet about them."
+  [{:keys [problems deps warned] :as session}]
+  (when (and session (seq problems) (compare-and-set! warned false true))
+    ((:warn deps) (str "no hooks run: " (str/join "; " problems)))))
+
 (defn listener
-  "A progress callback that runs the hooks of `config` for `command`; see
-  fire!."
-  [config command {:keys [warn] :as deps}]
-  (let [wrong (problems config)
-        results (atom [])
-        fire #(fire! config %1 %2 deps)]
-    (cond
-      (seq wrong)
-      (do (warn (str "no hooks run: " (str/join "; " wrong))) (fn [_]))
-
-      (empty? (:hooks config))
-      (fn [_])
-
-      :else
-      (fn [{:keys [type result]}]
-        (case type
-          :finish (do (swap! results conj result)
-                      (case (:status result)
-                        :installed (fire :installed (event-vars command :installed result))
-                        :failed (fire :failed (event-vars command :failed result))
-                        nil))
-          :end (when (finished? @results)
-                 (fire :finished (finished-vars command @results)))
+  "A progress callback for one batch of `session`, installing under
+  `command`: it runs the :installed and :failed hooks per package and keeps
+  every result for `finished!`. A callback that does nothing when the
+  session runs no hooks."
+  [{:keys [config deps results] :as session} command]
+  (warn-once! session)
+  (if-not (runs-hooks? session)
+    (fn [_])
+    (fn [{:keys [type result]}]
+      (when (= :finish type)
+        (swap! results conj result)
+        (case (:status result)
+          :installed (fire! config :installed (event-vars command :installed result) deps)
+          :failed (fire! config :failed (event-vars command :failed result) deps)
           nil)))))
+
+(defn finished!
+  "Runs the :finished hook of `session` over the results its batches kept,
+  when `finished?` holds for them, and forgets them, so a second call for
+  the same run fires nothing."
+  [{:keys [config command deps results] :as session}]
+  (when (runs-hooks? session)
+    (let [[kept] (reset-vals! results [])]
+      (when (finished? kept)
+        (fire! config :finished (finished-vars command kept) deps)))))
