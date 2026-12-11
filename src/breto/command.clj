@@ -6,6 +6,7 @@
   package definitions share."
   (:require [babashka.fs :as fs]
             [breto.platform :as platform]
+            [breto.secrets :as secrets]
             [clojure.string :as str]))
 
 (def refused-env-names
@@ -36,11 +37,20 @@
             (= entry name)))
         refused-env-names))
 
-(defn env-problems [env]
-  (if-not (and (map? env)
-               (every? (fn [[k v]] (and (string? k) (re-matches #"[A-Za-z_][A-Za-z0-9_]*" k) (string? v)))
-                       env))
-    [":env maps variable names to strings"]
+(defn env-problems
+  "What is wrong with `env`, the :env of a project, group, profile option or
+  command: each name a shell variable none of `refused-env-names`, each
+  value a string or a secret spec breto run fetches; see breto.secrets."
+  [env]
+  (cond
+    (not (and (map? env)
+              (every? (fn [[k _]] (and (string? k) (re-matches #"[A-Za-z_][A-Za-z0-9_]*" k))) env)))
+    [":env maps variable names to strings or secrets"]
+
+    (some (fn [[k v]] (secrets/value-problem k v)) env)
+    (vec (keep (fn [[k v]] (secrets/value-problem k v)) (sort-by key env)))
+
+    :else
     (when-let [refused (seq (sort (filter refused-env-name? (keys env))))]
       [(str ":env may not set " (str/join ", " refused)
             ": PATH and BRETO_* belong to breto, and variables that make other programs load or run code"

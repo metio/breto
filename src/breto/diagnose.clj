@@ -611,6 +611,14 @@
    :facts []
    :advice [(str "Select only one of them with breto profile, or move " variable " into a profile of its own.")]})
 
+(defmethod explain :secret-unavailable [{:keys [variable]} _]
+  {:summary (str "breto run could not fetch the secret of " variable ", so it started no command that needs it.")
+   :facts []
+   :advice [(str "Check the secret spec of " variable " in the :env of the project, its groups, its selected profiles or the command:"
+                 " a :command must exit 0 within 60 seconds and print the secret on its first line,"
+                 " an :env variable must be set, a :file or :credential must exist and hold it.")
+            "Run the :command by hand to see what it reports on stderr, which breto passes through."]})
+
 (defmethod explain :unknown-profile [{:keys [profile option known]} _]
   {:summary (cond option (str "The profile " profile " has no option " option ".")
                   profile (str "There is no profile " profile ".")

@@ -11,6 +11,7 @@
   caps its CPU, memory and IO."
   (:require [babashka.fs :as fs]
             [breto.platform :as platform]
+            [breto.secrets :as secrets]
             [briko.shell :as shell]
             [briko.paths :as paths]
             [briko.process :as bprocess]
@@ -27,8 +28,13 @@
   [s vars]
   (str/replace s #"\{([a-z-]+)\}" (fn [[whole k]] (get vars k whole))))
 
-(defn render-env [env vars]
-  (update-vals env #(render % vars)))
+(defn render-env
+  "`env` with each value rendered, the strings inside a secret spec
+  included."
+  [env vars]
+  (update-vals env #(if (secrets/spec? %)
+                      (secrets/map-strings (fn [s] (render s vars)) %)
+                      (render % vars))))
 
 (defn invocation
   "The program and arguments running `command` named `name` with `args`
@@ -152,10 +158,14 @@
   `args`, in the project directory or the command's :dir below it, and stops
   at the first that fails. Returns the exit code. `exec` runs one
   invocation, {:command :env :dir :name}, and returns its exit code; the
-  invocation carries the command's :limits as well when `limits?`."
+  invocation carries the command's :limits as well when `limits?`. The
+  secrets among the variables are fetched through `resolve-secret`, a
+  breto.secrets/resolver, just before the first command that has them
+  starts, so a run that stops early fetches none of the later ones."
   ([order opts] (run-order! order opts exec!))
-  ([order {:keys [dir env path args vars limits?]} exec]
-   (let [[last-name last-command] (last order)]
+  ([order {:keys [dir env path args vars limits? resolve-secret]} exec]
+   (let [[last-name last-command] (last order)
+         resolve-secret (or resolve-secret (secrets/resolver secrets/fetch))]
      ;; the arguments go to the last command, so one that runs nothing itself
      ;; would drop them and report success
      (when (and (seq args) (not (:run last-command)))
@@ -166,7 +176,9 @@
                (if-not run
                  0
                  (let [code (exec (cond-> {:command (invocation name command (if (= name last-name) args []) vars)
-                                           :env (merge env (render-env (:env command {}) vars) {"PATH" path})
+                                           :env (secrets/resolve-env
+                                                 resolve-secret
+                                                 (merge env (render-env (:env command {}) vars) {"PATH" path}))
                                            :dir (fs/normalize (fs/path dir (:dir command ".")))
                                            :name name}
                                     (and limits? (:limits command)) (assoc :limits (:limits command))))]
