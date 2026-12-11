@@ -242,3 +242,39 @@
       (is (= :unpack-failed (:breto/problem data)))
       (is (str/includes? (:stderr data) "100 times")))
     (is (empty? (fs/list-dir (path "out"))))))
+
+(defn- shared-tar!
+  "A gzip tar archive holding tool-1.0/bin/tool rwxrwxr-x and
+  tool-1.0/share/data rw-rw-r--, the modes GraalVM's macOS archive gives
+  group-writable files."
+  []
+  (fs/create-dirs (path "src" "tool-1.0" "bin"))
+  (fs/create-dirs (path "src" "tool-1.0" "share"))
+  (spit (str (path "src" "tool-1.0" "bin" "tool")) "#!/bin/sh\n")
+  (spit (str (path "src" "tool-1.0" "share" "data")) "d")
+  (fs/set-posix-file-permissions (path "src" "tool-1.0" "bin" "tool") "rwxrwxr-x")
+  (fs/set-posix-file-permissions (path "src" "tool-1.0" "share" "data") "rw-rw-r--")
+  (babashka.process/shell "tar" "--create" "--gzip" "--file" (str (path "tool.tar.gz"))
+                          "--directory" (str (path "src")) "tool-1.0")
+  (path "tool.tar.gz"))
+
+(deftest group-writable-members-keep-their-mode-where-proc-self-fd-exists
+  (is (= [] (archive/unpack! (shared-tar!) :tar "tool.tar.gz" (path "out") 1)))
+  (is (= "rw-rw-r--" (fs/posix->str (fs/posix-file-permissions (path "out" "share" "data"))))))
+
+(deftest without-proc-self-fd-group-writable-members-keep-the-umask-mode-and-are-reported
+  ;; As on macOS, which has no /proc to add back what the umask removed.
+  (let [archive (shared-tar!)
+        narrowed (with-redefs-fn {#'briko.fs/descriptor-dir (str (path "no-proc"))}
+                   #(archive/unpack! archive :tar "tool.tar.gz" (path "out") 1))
+        data (fs/posix->str (fs/posix-file-permissions (path "out" "share" "data")))
+        tool (fs/posix->str (fs/posix-file-permissions (path "out" "bin" "tool")))]
+    (is (not= "rw-rw-r--" data) "the umask removes group write, as 022 and 077 do")
+    (is (= "rwx" (subs tool 0 3)) "the tool stays runnable")
+    (is (= [{:file "bin/tool" :requested "rwxrwxr-x" :granted tool}
+            {:file "share/data" :requested "rw-rw-r--" :granted data}]
+           (sort-by :file narrowed)))
+    (is (= "d" (slurp (path "out" "share" "data"))))
+    (is (str/starts-with? (archive/narrowed-warning narrowed) "2 files keep a narrower mode than the archive asks for ("))
+    (is (str/includes? (archive/narrowed-warning narrowed) "no /proc/self/fd"))
+    (is (nil? (archive/narrowed-warning [])))))

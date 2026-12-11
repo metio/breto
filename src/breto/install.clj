@@ -383,7 +383,7 @@
               (with-stage :place context
                 #(when-not (sealed/sealed? (store/version-dir config (:name pkg) version))
                    (sealed/seal! (store/version-dir config (:name pkg) version))))))
-        {:keys [sha256 signed? bootstrap?]} (when fresh?
+        {:keys [sha256 signed? bootstrap? narrowed]} (when fresh?
                  (with-stage :place context #(fs/create-dirs package-dir))
                  (let [work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
                        lock (store/hold! work)]
@@ -418,10 +418,10 @@
                                    (throw (if (and built (= :checksum-mismatch (:breto/problem (ex-data e))))
                                             (kept-resolution (:name pkg) version file e)
                                             e))))))
-                       (when-not (or built in-place?)
-                         (staged io :unpack context
-                           #(archive/unpack! file (:archive artifact) (:asset artifact) unpacked (:strip pkg))))
-                       (let [built (or built
+                       (let [narrowed (when-not (or built in-place?)
+                                        (staged io :unpack context
+                                          #(archive/unpack! file (:archive artifact) (:asset artifact) unpacked (:strip pkg))))
+                             built (or built
                                        (when (= :cargo (package/source-kind pkg))
                                          (staged io :build context
                                            #(cargo/build! io pkg release unpacked work cargo context))))
@@ -459,16 +459,17 @@
                                                      sum (assoc :sum sum)
                                                      exclude-newer (assoc :exclude-newer exclude-newer)
                                                      bootstrap? (assoc :signature-bootstrap true)))))
-                         {:sha256 sha256 :signed? signed? :bootstrap? bootstrap?}))
+                         {:sha256 sha256 :signed? signed? :bootstrap? bootstrap? :narrowed narrowed}))
                      (finally
                        (sealed/delete-tree! work)
                        (.close lock)
                        (when (empty? (fs/list-dir package-dir))
                          (fs/delete package-dir))))))]
-    (let [warnings (when activate?
-                     (staged io :activate context
-                       #(-> (vec (store/activate! config pkg (installed-bin-paths config pkg artifact version) version))
-                            (into (share! config io pkg version)))))
+    (let [warnings (cond->> (when activate?
+                              (staged io :activate context
+                                #(-> (vec (store/activate! config pkg (installed-bin-paths config pkg artifact version) version))
+                                     (into (share! config io pkg version)))))
+                     (seq narrowed) (cons (archive/narrowed-warning narrowed)))
           recorded (when-not (or fresh? (#{:go :pypi :npm :coursier :texlive} (package/source-kind pkg)))
                      (if verify?
                        (some-> (record-upstream-hash! config pkg io release artifact) (and :upstream))
