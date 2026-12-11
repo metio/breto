@@ -196,11 +196,8 @@
   "install! options checking `pkg` at `version` against the lock files of
   the registry directories, when one of them lists it for its platform."
   [locks pkg version]
-  (when-let [{:keys [sha256 sum exclude-newer]} (and version (lockfile/hashes (get locks (str (:name pkg) "@" version)) pkg))]
-    (cond-> {}
-      sha256 (assoc :expect-sha256 sha256)
-      sum (assoc :expect-sum sum)
-      exclude-newer (assoc :exclude-newer exclude-newer))))
+  (when-let [hashes (and version (lockfile/hashes (get locks (str (:name pkg) "@" version)) pkg))]
+    (lockfile/expectations hashes)))
 
 (defn- install-results
   "Runs `install-one` (name, version -> install! options) over `specs` with
@@ -254,10 +251,8 @@
     (when-not (:lockfile config)
       (throw (ex-info "--locked needs :lockfile in the config"
                       {:breto/problem :no-lockfile :path nil})))
-    (let [entry (lockfile/locked-entry (:lockfile config) name)
-          {:keys [sha256 sum exclude-newer]} (lockfile/hashes entry (get registry name))
-          version (:version entry)]
-      {:version version :expect-sha256 sha256 :expect-sum sum :exclude-newer exclude-newer})))
+    (let [entry (lockfile/locked-entry (:lockfile config) name)]
+      (assoc (lockfile/expectations (lockfile/hashes entry (get registry name))) :version (:version entry)))))
 
 (defn- which [io]
   (or (:which io) #(some-> (fs/which %) str)))
@@ -871,8 +866,8 @@
     (install-results ctx command (cond->> (vec names) cosign? (into ["cosign"]))
                      (fn [name _]
                        (if-let [entry (get entries name)]
-                         (let [{:keys [sha256 sum]} (lockfile/hashes entry (get registry name))]
-                           {:version (:version entry) :verify? (:verify opts true) :expect-sha256 sha256 :expect-sum sum})
+                         (merge (dissoc (lockfile/expectations (lockfile/hashes entry (get registry name))) :exclude-newer)
+                                {:version (:version entry) :verify? (:verify opts true)})
                          (merge {:version (get-in config [:pins name]) :verify? (:verify opts true)} (locked ctx name)))))))
 
 (defn- active-revoked
@@ -1158,9 +1153,8 @@
                                                             :when (not ((done registry-results) name))]
                                                         (str name "@" version)))
                                        (fn [name version]
-                                         (let [{:keys [sha256 sum exclude-newer]} (lockfile/hashes (get entries name) (get registry name))]
-                                           {:version version :verify? (:verify opts true)
-                                            :expect-sha256 sha256 :expect-sum sum :exclude-newer exclude-newer})))
+                                         (merge (lockfile/expectations (lockfile/hashes (get entries name) (get registry name)))
+                                                {:version version :verify? (:verify opts true)})))
             removed (batch/run-batch io extra #(uninstall-one ctx % false) (fn [_]))]
         (batch/finish! "sync" (-> (vec registry-results) (into installed) (into removed) (into (refresh-projects ctx "sync"))
                                   (into (retire-revoked ctx))))))))
@@ -1358,13 +1352,14 @@
     (if (some #(= :fail (:level %)) checks) 1 0)))
 
 (defn- lock-entry
-  "The lock entry of an installed version: the module hash of a package built
-  with go install, else the download hash and asset, with the cut-off a
+  "The lock entry of an installed version: the module hashes of a package
+  built with go, else the download hash and asset, with the cut-off a
   package from PyPI was resolved with."
   [config name version]
-  (let [{:keys [sha256 asset sum exclude-newer]} (store/read-meta config name version)]
+  (let [{:keys [sha256 asset sum modules exclude-newer]} (store/read-meta config name version)]
     (if sum
-      {:version version :sum sum}
+      (cond-> {:version version :sum sum}
+        modules (assoc :modules modules))
       (cond-> {:version version}
         sha256 (assoc :sha256 sha256)
         asset (assoc :asset asset)
@@ -1411,7 +1406,8 @@
                           (or (shared? pkg) (and (some #{here} platforms) (not (:unsupported pkg)))))
                        specs)
         before (lockfile/read-lock path)
-        results (install-results ctx "lock" local (fn [_ version] {:version version :activate? false :verify? (:verify opts true)}))
+        results (install-results ctx "lock" local (fn [_ version] {:version version :activate? false :verify? (:verify opts true)
+                                                                   :relock-modules? true}))
         foreign (for [spec specs
                       p platforms
                       :when (not= p here)
