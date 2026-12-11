@@ -34,6 +34,7 @@
             [breto.run :as run]
             [breto.sealed :as sealed]
             [breto.search :as search]
+            [breto.secrets :as secrets]
             [breto.signature :as signature]
             [breto.smoke :as smoke]
             [breto.source :as source]
@@ -600,10 +601,14 @@
         code
         (let [shell (case (:shell opts) "fish" :fish "github" :github :sh)
               enter? (:enter opts)
-              on-enter (when enter? (:on-enter proj))]
+              on-enter (when enter? (:on-enter proj))
+              secret (secrets/secret-names vars)]
           (when (and enter? (:menu proj))
             (binding [*out* *err*] (run! println (run/menu proj))))
-          (println (str (env/exports shell (path-for ctx bin) dir bin (conj files (str (env/selection-path config dir))) vars)
+          (when (seq secret)
+            (binding [*out* *err*] (println (secrets/notice secret))))
+          (println (str (env/exports shell (path-for ctx bin) dir bin (conj files (str (env/selection-path config dir)))
+                                     (secrets/without-secrets vars))
                         (when (and on-enter (not= :github shell))
                           (str "\n" "breto run --dir " (quote-for shell dir) " " (quote-for shell on-enter)
                                (when (= :fish shell) ";")))))
@@ -660,7 +665,8 @@
           (run/run-order! order
                           {:dir dir :env vars :args (vec args) :limits? (= :on mode)
                            :path (env/path-value config bin (System/getenv "PATH"))
-                           :vars (run/template-vars dir bin (env/homes-dir config dir) platform)}
+                           :vars (run/template-vars dir bin (env/homes-dir config dir) platform)
+                           :resolve-secret (secrets/resolver (or (:fetch-secret io) secrets/fetch))}
                           (or (:exec io) run/exec!)))
         0))))
 

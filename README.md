@@ -118,6 +118,7 @@ Configure `:token-command`, or set `GITHUB_TOKEN` or `GH_TOKEN`, to raise GitHub
 | `breto search [TERM...]` | The definitions whose name, description or source contains every term, one per line: name, description, source. |
 | `breto exec COMMAND [ARG...] [--dir DIR]` | Brings the project up to date and runs a command of its packages, which the scripts in its bin directory do when a file deciding its versions changed; see [Project environments](#project-environments). |
 | `breto env [--shell fish] [--only project\|declared] [--dir DIR]` | Links the versions the nearest `.breto.edn` lists into a bin directory of the project and prints the shell code putting it first on `PATH`, once the project is allowed; see [Project environments](#project-environments). |
+| `breto run [COMMAND [ARG...]] [--dir DIR]` | Runs a command of the nearest project after the commands it depends on, with the project's tools first on `PATH` and its variables set, the secrets among them fetched for this run only; without a name, chooses it in fzf or sk; see [Project variables and commands](#project-variables-and-commands) and [Secrets](#secrets). |
 | `breto allow [--dir DIR]` | Allows the project's `.breto.edn`, `.breto.local.edn` and group files with the content they hold now, so `env` and the shell hook act on it; see [Allowing a project](#allowing-a-project). |
 | `breto deny [--dir DIR]` | Denies them as they are now, so the shell hook leaves the project alone without asking until one of them changes. |
 | `breto profile [PROFILE [OPTION]] [--clear] [--yes] [--dir DIR]` | Selects which option of each of the project's profiles `breto env` and `breto run` set the variables of; without an option, chooses it in fzf or sk; see [Profiles](#profiles). |
@@ -242,6 +243,28 @@ The limits need a user systemd manager and systemd-run 254 or newer; without the
 
 On entering a project, the hook runs `breto env --enter`, which lists the project's commands with their descriptions and then runs the command `:on-enter` names, in the shell that entered. `:menu false` keeps the list quiet. A group can carry `:env` and `:commands` too; the project's files override them, and two groups defining one variable or command differently is an error. Variables of the project's `:env` win over those of its packages and groups.
 
+#### Secrets
+
+A value in the `:env` of a project, group, profile option or command may name a secret instead of holding a string. `breto run` fetches it for the commands it starts and puts it in their environment only:
+
+```clojure
+{:env {"TF_VAR_state_passphrase" {:command ["pasejo" "secret" "show" "--line" "1" "infrastructure/tofu-state-passphrase"]}}
+ :commands {"plan" {:run ["tofu" "plan"]}
+            "apply" {:run ["tofu" "apply"] :depends ["plan"]
+                     :env {"CLOUDFLARE_API_TOKEN" {:file "/run/secrets/cloudflare"}}}}}
+```
+
+| Secret | Value |
+| --- | --- |
+| `{:command ["PROGRAM" "ARG" ...]}` | The first line the program prints. It runs without a shell, with the terminal's stderr so that a password manager can ask for an unlock, and is stopped after 60 seconds. |
+| `{:env "NAME"}` | The variable `NAME` of the environment `breto run` started in. |
+| `{:file "PATH"}` | The first line of the file. |
+| `{:credential "NAME"}` | The first line of the systemd credential `NAME`, in `$CREDENTIALS_DIRECTORY`. |
+
+The strings of a secret render like any other value, so `{:file "{project}/.secrets/token"}` names a file in the project. `breto run` fetches the secrets of the command it runs and of its `:depends`, each at most once per run, just before the first command that needs it starts; a command that fails first stops the run before later secrets are fetched, and the secrets of commands outside the run are never fetched. An empty or blank value, a program that exits with a code other than 0 or runs too long, and a missing variable, file or credential stop the run with an error that names the variable and the cause but never the value or anything the program printed on stdout.
+
+`breto env` and the shell hook never fetch a secret: they leave each variable that holds one unset and say once, on stderr, that `breto run` supplies it, so no secret reaches the interactive shell, its child processes or `BRETO_*` variables. breto writes no secret to a file and logs none.
+
 `breto update` without package names and `breto sync` finish by bringing every project with a bin directory up to date: they install the versions its `.breto.edn` names, again without activating them, and link its bin directory anew. A shell already working in the project runs the new versions from its next command on. A project whose file no longer loads keeps its links and is reported with `[WARN]`.
 
 ### Profiles
@@ -257,7 +280,7 @@ Profiles switch a project between sets of variables, such as the Kubernetes clus
                      "prod" {:env {"ONE_XMLRPC" "https://one.example.org/RPC2"}}}}}
 ```
 
-The configuration file defines the profiles every project can select from, and `.breto.edn` and `.breto.local.edn` add their own. A profile gains the options of each of these files, and an option a project file defines replaces the configuration's option of the same name as a whole. Groups carry no profiles. An option holds `:env`, rendered like the project's `:env`, and optionally a `:description` and `:confirm`.
+The configuration file defines the profiles every project can select from, and `.breto.edn` and `.breto.local.edn` add their own. A profile gains the options of each of these files, and an option a project file defines replaces the configuration's option of the same name as a whole. Groups carry no profiles. An option holds `:env`, rendered like the project's `:env`, and optionally a `:description` and `:confirm`. Its `:env` may name [secrets](#secrets), such as the token of the selected cluster, `{"KUBE_TOKEN" {:command ["pasejo" "secret" "show" "kube/staging"]}}`, which `breto run` fetches and `breto env` leaves unset.
 
 `breto profile` chooses an option for every profile in turn, in fzf or sk, else in a numbered prompt; the entry `-` selects nothing, and leaving the finder keeps the selection. `breto profile kube` chooses for one profile, and `breto profile kube staging` selects without asking. `--clear` selects nothing for the profile it names, or for every profile. Selecting an option with `:confirm true` asks first; outside a terminal it needs `--yes`. A selection in which two options set one variable to different values is refused.
 

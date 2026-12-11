@@ -53,7 +53,7 @@
                " variables that make other programs load or run code on their own (LD_*, DYLD_*, GIT_*,"
                " BASH_ENV, PROMPT_COMMAND, EDITOR and the like) are refused")]
          (profile/problems {"kube" {"x" {:env {"BRETO_X" "1"}}}})))
-  (is (= ["option x of profile kube: :env maps variable names to strings"]
+  (is (= ["option x of profile kube: :env maps variable names to strings or secrets"]
          (profile/problems {"kube" {"x" {:env {"1X" "1"}}}}))))
 
 (deftest later-layers-add-options-and-replace-those-of-the-same-name
