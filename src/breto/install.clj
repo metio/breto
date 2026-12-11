@@ -345,7 +345,7 @@
   itself was installed before any cosign could check it, and :hash-recorded?
   :upstream or :download when an installed version without a recorded hash
   got upstream's, or, when upstream publishes none, that of a fresh download. Failures carry the stage and release they happened in."
-  [config io pkg {:keys [version activate? verify? expect-sha256 expect-sum exclude-newer go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
+  [config io pkg {:keys [version activate? verify? expect-sha256 expect-sum expect-modules relock-modules? exclude-newer go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
   (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg)}
         _ (when (:unsupported pkg)
             (throw (ex-info (str (:name pkg) " has no release for " (:platform pkg))
@@ -364,18 +364,35 @@
         in-place? (#{:ghcup :texlive} (package/source-kind pkg))
         platform (or (:platform pkg) (platform/detect))
         recorded (store/read-meta config (:name pkg) version)
+        wanted-modules (golang/wanted-modules pkg)
+        ;; under breto lock, a module whose pin the definition moved is
+        ;; locked anew, while the hashes of the modules it kept must match
+        expect-modules (if relock-modules?
+                         (not-empty (into {} (filter (fn [[path {v :version}]] (= v (get wanted-modules path)))) expect-modules))
+                         expect-modules)
+        _ (when (and (= :go (package/source-kind pkg)) (not relock-modules?) (or expect-modules (and expect-sum (seq wanted-modules))))
+            (when-let [problems (seq (golang/module-problems expect-modules wanted-modules))]
+              (throw (ex-info (str (:name pkg) " " version " is built from other modules than the lock file pins: " (str/join "; " problems))
+                              (assoc context :stage :verify :breto/problem :checksum-mismatch :problems (vec problems) :origin :lockfile)))))
         ;; a lock expectation the metadata cannot answer, as after a crash
         ;; between placing a version and recording it, is checked against a
         ;; fresh download instead of passing unchecked
-        unconfirmed? (boolean (if expect-sum (nil? (:sum recorded)) (and expect-sha256 (nil? (:sha256 recorded)))))
+        unconfirmed? (boolean (or (if expect-sum (nil? (:sum recorded)) (and expect-sha256 (nil? (:sha256 recorded))))
+                                  (some (fn [path] (nil? (get-in recorded [:modules path :sum]))) (keys expect-modules))))
+        ;; a build linked other module versions than the definition pins now
+        rebuilt? (boolean (and recorded (= :go (package/source-kind pkg))
+                               (not= wanted-modules (into (sorted-map) (map (fn [[path {v :version}]] [path v])) (:modules recorded)))))
         fresh? (or (not (store/installed? config (:name pkg) version
                                           (concat (vals bin-paths) (share/shipped-files pkg))))
                    (and in-place? (nil? recorded))
-                   unconfirmed?)
+                   unconfirmed?
+                   rebuilt?)
         _ (when-not fresh?
             (let [meta (store/read-meta config (:name pkg) version)]
               (staged io :verify context
-                #(doseq [[want have] [[expect-sum (:sum meta)] [expect-sha256 (when-not expect-sum (:sha256 meta))]]
+                #(doseq [[want have] (into [[expect-sum (:sum meta)] [expect-sha256 (when-not expect-sum (:sha256 meta))]]
+                                           (for [[path {:keys [sum]}] expect-modules]
+                                             [sum (get-in meta [:modules path :sum])]))
                          :when (and want have (not= (str/lower-case want) (str/lower-case have)))]
                    (throw (ex-info (str (:name pkg) " " version " in the store differs from the lock file: expected " want ", got " have)
                                    (assoc context :breto/problem :checksum-mismatch :asset (:asset artifact)
@@ -388,9 +405,9 @@
                  (let [work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
                        lock (store/hold! work)]
                    (try
-                     (let [{:keys [file signed? bootstrap? sum built exclude-newer] :as fetched}
+                     (let [{:keys [file signed? bootstrap? sum modules built exclude-newer] :as fetched}
                            (case (package/source-kind pkg)
-                             :go (staged io :download context #(golang/build! io pkg release artifact work go expect-sum context))
+                             :go (staged io :download context #(golang/build! io pkg release artifact work go expect-sum expect-modules context))
                              :pypi (let [{:keys [file unpacked exclude-newer]}
                                          (staged io :download context
                                            #(pypi/build! io pkg release work uv (or (:python pkg) (:python config "3.13"))
@@ -457,6 +474,7 @@
                                 (store/write-meta! config (:name pkg) version
                                                    (cond-> {:sha256 sha256 :asset (:asset artifact) :verified verify? :signed signed?}
                                                      sum (assoc :sum sum)
+                                                     modules (assoc :modules modules)
                                                      exclude-newer (assoc :exclude-newer exclude-newer)
                                                      bootstrap? (assoc :signature-bootstrap true)))))
                          {:sha256 sha256 :signed? signed? :bootstrap? bootstrap? :narrowed narrowed}))

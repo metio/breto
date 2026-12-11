@@ -505,7 +505,7 @@ The draft must pass `breto validate`, or draft fails. `--name` overrides the pac
 | `{:text "https://…" :match "milestones/([0-9.]+)" :newest true}` | Every match in the body is a release, and the newest of them is the latest, for listings such as a download directory that are not in version order. |
 | `{:json "https://…" :version [:releases 0 :version]}` | A JSON document holding the latest tag at the `:version` path of keys and indices, such as JetBrains' release API. `:url` is required. |
 | `{:pypi "reuse"}` | The version PyPI reports as latest for the project. breto installs it with uv into a virtual environment of its own; see [Python packages](#python-packages). `:asset` and `:url` are filled in, and `:bins` defaults to the package name in the environment's `bin`. |
-| `{:go "golang.org/x/vuln" :package "golang.org/x/vuln/cmd/govulncheck"}` | The version the Go module proxy reports as latest for the module. breto builds `:package`, which defaults to the module itself, with `go install`, and passes the build tags of an optional `:tags` vector; see [Go modules](#go-modules). `:asset` and `:url` are filled in. |
+| `{:go "golang.org/x/vuln" :package "golang.org/x/vuln/cmd/govulncheck"}` | The version the Go module proxy reports as latest for the module. breto builds `:package`, which defaults to the module itself, with `go install`, and passes the build tags of an optional `:tags` vector; `:modules`, `:main`, `:imports` and `:call` link pinned extra modules into a generated main package instead; see [Go modules](#go-modules). `:asset` and `:url` are filled in. |
 | `{:npm "prettier"}` | The version the npm registry tags as latest for the package, which may be scoped, such as `@biomejs/biome`. breto installs it with npm into a directory of its own; see [npm packages](#npm-packages). `:asset` and `:url` are filled in, and `:bins` defaults to the package name in `node_modules/.bin`. |
 | `{:cargo "ripgrep"}` | The newest version of the crate on crates.io that is neither yanked nor a pre-release, from the crates.io index. breto downloads the crate, checks it against the index, and builds it with cargo; see [Cargo crates](#cargo-crates). `:asset`, `:url` and `:checksum` are filled in, and `:bins` defaults to the package name in `bin`. |
 | `{:cargo "himalaya-tui" :git "pimalaya/himalaya-tui"}` | The newest commit on the default branch of a crate that is only published as a GitHub repository. breto downloads the archive of that commit and builds it with cargo; see [Cargo crates](#cargo-crates). `:asset`, `:url` and `:verify false` are filled in, and `:bins` defaults to the package name in `bin`. |
@@ -542,6 +542,26 @@ ble.sh publishes its nightly builds as a rolling release. The tarball holds shel
 A package with a `:go` source is built from source with the `go` command of the installed `go` package, its active version or else the newest installed one. Any batch installs `go` before the packages that need it, so `breto install go govulncheck` works on a fresh host. The build runs with `GOTOOLCHAIN=local`, `CGO_ENABLED=0`, an empty `GOFLAGS` and `-trimpath`, and the binary is moved into the store like a downloaded asset. Nothing builds with cgo, so no C compiler is needed.
 
 The `go` command checks every module it downloads against the Go checksum database, sum.golang.org, so a module the proxy serves differently from the first time anyone fetched it fails. breto records the module's `h1:` hash, the one `go mod download -json` reports, in place of a SHA-256; a lock file entry with `:sum` makes a later build fail when the hash differs. `breto check` reports such packages as verifiable by the checksum database once the module zip exists on the proxy.
+
+A program whose plugins are compiled in, such as caddy with a DNS provider, has no upstream main package that imports them. `:modules` pins further modules, each to an exact version, and breto links them into a main package it generates, the way xcaddy does:
+
+```clojure
+{:source {:go "github.com/caddyserver/caddy/v2"
+          :main "github.com/caddyserver/caddy/v2/cmd"
+          :imports ["github.com/caddyserver/caddy/v2/modules/standard"
+                    "github.com/caddy-dns/cloudflare"]
+          :modules {"github.com/caddy-dns/cloudflare" "v0.2.4"}}}
+```
+
+The generated `main.go` imports `:main` and calls its `:call` function, `Main` by default, and imports every package of `:imports` for its side effects. Every package lies in the `:go` module or one of `:modules`, and every extra module provides one of them. breto writes `main.go` and a `go.mod` requiring exactly the pinned modules into its own work directory in the store, runs `go mod tidy` and `go build -trimpath`, and deletes the directory with the work directory. A build in which minimal version selection raised a pinned module, or which needs a module nobody pinned, is refused, so the binary links the versions the definition and the lock name. The binary is named after the `:go` module, `caddy` here; `:package` cannot be combined with `:modules`.
+
+breto records the `h1:` hash of every extra module beside the module's own, and a lock file entry carries them with their versions:
+
+```clojure
+{"caddy-cloudflare@2.11.9" {:sum "h1:…" :modules {"github.com/caddy-dns/cloudflare" {:version "v0.2.4" :sum "h1:…"}}}}
+```
+
+An install checked against such an entry fails before anything is built when a hash differs, and when the definition pins a module at a version the entry does not name. A definition that moves a module rebuilds the installed version, and `breto lock` records the moved module anew while the modules it kept must still match.
 
 ### Python packages
 

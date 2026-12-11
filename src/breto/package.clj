@@ -76,6 +76,69 @@
       (last (butlast parts))
       (last parts))))
 
+(defn- go-path?
+  "Whether `s` is a module or package path breto may write into a generated
+  go.mod or main.go: slash-separated elements of letters, digits and
+  `-._~`, none of them `.` or `..`. Quotes, spaces and backslashes cannot
+  occur, so a path cannot break out of its Go string literal."
+  [s]
+  (and (string? s)
+       (re-matches #"[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*" s)
+       (not-any? #{"." ".."} (str/split s #"/"))))
+
+(defn- go-version?
+  "Whether `s` is an exact module version: a semantic version with its v,
+  such as v0.2.4, a pre-release or pseudo-version, or +incompatible. Queries
+  such as latest, a branch or a version prefix are not exact."
+  [s]
+  (and (string? s)
+       (re-matches #"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+incompatible)?" s)))
+
+(defn- inside-module? [path module]
+  (or (= path module) (str/starts-with? path (str module "/"))))
+
+(defn go-generation-problems
+  "What is wrong with the keys of a :go `source` that generate a main
+  package: :modules pins each extra module to an exact version, :main names
+  the package whose :call function, Main by default, the generated main
+  calls, and :imports the packages linked in for their side effects. Every
+  package lies in a pinned module, so go never looks a module up by itself,
+  and every extra module provides one of them."
+  [{:keys [go modules main imports call] :as source}]
+  (let [generating? (some #(contains? source %) [:modules :main :imports :call])
+        roots (when (map? modules) (cons go (keys modules)))
+        packages (cons main imports)]
+    (if-not generating?
+      []
+      (cond-> []
+        (not (and (map? modules) (seq modules)
+                  (every? go-path? (keys modules)) (every? go-version? (vals modules))
+                  (not (contains? modules go))))
+        (conj ":source :modules maps each extra module path to an exact version such as \"v0.2.4\", other than the :go module")
+
+        (not (go-path? go))
+        (conj ":source :go names a module path of letters, digits and -._~ when it generates a main package")
+
+        (contains? source :package)
+        (conj ":source :package and :modules exclude each other: :modules builds a generated main package")
+
+        (not (go-path? main))
+        (conj ":source :main names the package whose function the generated main package calls")
+
+        (not (or (nil? imports) (and (vector? imports) (every? go-path? imports))))
+        (conj ":source :imports lists package paths")
+
+        (not (or (nil? call) (and (string? call) (re-matches #"[A-Z][A-Za-z0-9_]*" call))))
+        (conj ":source :call names an exported function, such as Main")
+
+        (and roots (every? go-path? packages) (every? go-path? roots)
+             (not-every? (fn [p] (some #(inside-module? p %) roots)) packages))
+        (conj ":source :main and :imports name packages inside the :go module or one of :modules")
+
+        (and roots (every? go-path? packages)
+             (not-every? (fn [m] (some #(inside-module? % m) packages)) (keys modules)))
+        (conj ":source :modules names a module none of :main and :imports is inside")))))
+
 (defn- relative-path?
   "Whether `s` is a path or glob inside the release: relative, without .."
   [s]
@@ -219,6 +282,9 @@
                    (seq (:tags source))
                    (every? #(and (string? %) (re-matches #"[A-Za-z0-9_.]+" %)) (:tags source)))))
     (conj ":source {:go MODULE :tags [...]} lists build tags, as letters, digits, dots and underscores")
+
+    (= :go (source-kind pkg))
+    (into (go-generation-problems source))
 
     (and (= :pypi (source-kind pkg))
          (not (and (string? (:pypi source)) (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" (:pypi source)))))

@@ -7,7 +7,9 @@
   Comment lines at the top of an existing file, such as a license header,
   are kept when it is rewritten. The hashes of a download that differs by
   platform are under :platforms, one entry per platform; a package built or
-  resolved on the machine has one set at the top level for all."
+  resolved on the machine has one set at the top level for all. A package
+  built with go records the h1: hash of its module as :sum, and of each extra
+  module it links in under :modules, with the version it was built from."
   (:require [babashka.fs :as fs]
             [breto.edn-text :as edn-text]
             [breto.package :as package]
@@ -49,7 +51,7 @@
 (defn- shared? [pkg]
   (or (nil? pkg) (contains? package/neutral-kinds (package/source-kind pkg))))
 
-(def ^:private hash-keys [:sha256 :sum :asset :exclude-newer])
+(def ^:private hash-keys [:sha256 :sum :modules :asset :exclude-newer])
 
 (defn- migrated
   "`entry` with hashes at its top level moved to linux-x86_64 when `pkg`
@@ -77,10 +79,25 @@
     (merge (select-keys entry [:version :platforms]) hashes)
     (assoc-in (migrated (or entry {}) pkg) [:platforms (:platform pkg)] hashes)))
 
-(defn- fields [{:keys [version sha256 sum asset exclude-newer]}]
+(defn expectations
+  "The install! options that make an install check the lock file `hashes`."
+  [{:keys [sha256 sum modules exclude-newer]}]
+  (cond-> {}
+    sha256 (assoc :expect-sha256 sha256)
+    sum (assoc :expect-sum sum)
+    modules (assoc :expect-modules modules)
+    exclude-newer (assoc :exclude-newer exclude-newer)))
+
+(defn- modules-text [modules]
+  (str "{" (str/join " " (for [[path {:keys [version sum]}] (sort-by key modules)]
+                           (str (pr-str path) " {:version " (pr-str version) " :sum " (pr-str sum) "}")))
+       "}"))
+
+(defn- fields [{:keys [version sha256 sum modules asset exclude-newer]}]
   (str/join " " (remove nil? [(when version (str ":version " (pr-str version)))
                               (when sha256 (str ":sha256 " (pr-str sha256)))
                               (when sum (str ":sum " (pr-str sum)))
+                              (when (seq modules) (str ":modules " (modules-text modules)))
                               (when asset (str ":asset " (pr-str asset)))
                               (when exclude-newer (str ":exclude-newer " (pr-str exclude-newer)))])))
 
@@ -115,13 +132,14 @@
                        previous (get old name)
                        pkg (get registry name)]
                    (if active
-                     (let [{:keys [sha256 sum asset exclude-newer]} (store/read-meta config name active)
+                     (let [{:keys [sha256 sum modules asset exclude-newer]} (store/read-meta config name active)
                            kept-entry (when (= active (:version previous)) previous)
                            kept (hashes kept-entry pkg)]
                        [name (with-hashes (assoc (or kept-entry {}) :version active) pkg
                                (cond-> {}
                                  (or sha256 (:sha256 kept)) (assoc :sha256 (or sha256 (:sha256 kept)))
                                  (or sum (:sum kept)) (assoc :sum (or sum (:sum kept)))
+                                 (if sum modules (:modules kept)) (assoc :modules (if sum modules (:modules kept)))
                                  (or asset (:asset kept)) (assoc :asset (or asset (:asset kept)))
                                  (or exclude-newer (:exclude-newer kept)) (assoc :exclude-newer (or exclude-newer (:exclude-newer kept)))))])
                      (when (and previous (not (package/revocation pkg (:version previous))))

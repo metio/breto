@@ -173,3 +173,20 @@
     (store/write-meta! cfg "tool" "1.0" {:sum "h1:abc=" :asset "tool"})
     (is (= {"tool" {:version "1.0" :sum "h1:abc=" :asset "tool"}}
            (lockfile/snapshot cfg ["tool"] {})))))
+
+(deftest snapshots-record-the-extra-modules-of-a-go-build
+  (let [cfg {:store (path "store")}
+        modules {"github.com/caddy-dns/cloudflare" {:version "v0.2.4" :sum "h1:def="}}]
+    (fs/create-dirs (path "store" "caddy" "2.11.9"))
+    (fs/create-sym-link (path "store" "caddy" "current") "2.11.9")
+    (store/write-meta! cfg "caddy" "2.11.9" {:sum "h1:abc=" :modules modules :asset "caddy"})
+    (let [entries (lockfile/snapshot cfg ["caddy"] {})
+          text (lockfile/render {:header "" :entries entries})]
+      (is (= {"caddy" {:version "2.11.9" :sum "h1:abc=" :modules modules :asset "caddy"}} entries))
+      (is (= "{\"caddy\" {:version \"2.11.9\" :sum \"h1:abc=\" :modules {\"github.com/caddy-dns/cloudflare\" {:version \"v0.2.4\" :sum \"h1:def=\"}} :asset \"caddy\"}}\n"
+             text))
+      (is (= entries (:entries (lockfile/parse text))))
+      (testing "a rebuild without extra modules drops those the old entry kept"
+        (store/write-meta! cfg "caddy" "2.11.9" {:sum "h1:abc=" :asset "caddy"})
+        (is (= {"caddy" {:version "2.11.9" :sum "h1:abc=" :asset "caddy"}}
+               (lockfile/snapshot cfg ["caddy"] entries)))))))
