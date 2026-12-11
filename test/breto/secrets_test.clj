@@ -150,3 +150,50 @@
     (is (not (str/includes? (pr-str (ex-data e)) "hunter2")))
     (is (nil? (ex-cause e)) "the refusal is not chained, so no trace prints it")
     (is (empty? @runs) "no command starts without its secret")))
+
+(defn- refusing-fetch
+  "A fetch that fails the test when breto asks it for any secret."
+  [k _]
+  (throw (AssertionError. (str "fetched the secret of " k))))
+
+(deftest a-variable-the-caller-exported-keeps-its-value-without-a-fetch
+  (project! {:env {"TOKEN" token "REGION" "eu"}
+             :commands {"apply" {:run ["tofu" "apply"]}}})
+  (let [runs (atom [])
+        {:keys [code err]} (breto! {:fetch-secret refusing-fetch
+                                    :getenv {"TOKEN" "from-caller" "REGION" "us"}
+                                    :exec (fn [invocation] (swap! runs conj invocation) 0)}
+                                   "run" "--dir" (path "app") "apply")]
+    (is (= 0 code) err)
+    (is (= "from-caller" (get-in (first @runs) [:env "TOKEN"])))
+    (is (= "eu" (get-in (first @runs) [:env "REGION"])) "a plain value still replaces the inherited one")))
+
+(deftest an-empty-inherited-variable-is-fetched
+  (project! {:env {"TOKEN" token} :commands {"apply" {:run ["tofu" "apply"]}}})
+  (doseq [inherited [{"TOKEN" ""} {}]]
+    (testing (pr-str inherited)
+      (let [[fetch asked] (counting-fetch {token "t0ken"})
+            runs (atom [])
+            {:keys [code err]} (breto! {:fetch-secret fetch :getenv inherited
+                                        :exec (fn [invocation] (swap! runs conj invocation) 0)}
+                                       "run" "--dir" (path "app") "apply")]
+        (is (= 0 code) err)
+        (is (= [["TOKEN" token]] @asked))
+        (is (= "t0ken" (get-in (first @runs) [:env "TOKEN"])))))))
+
+(deftest a-spec-is-still-fetched-for-a-variable-the-caller-left-unset
+  (let [[fetch asked] (counting-fetch {token "t0ken"})
+        resolve-secret (secrets/resolver fetch {"A" "given"})]
+    (is (= {"A" "given" "B" "t0ken" "C" "plain"}
+           (secrets/resolve-env resolve-secret {"A" token "B" token "C" "plain"})))
+    (is (= [["B" token]] @asked))))
+
+(deftest env-ignores-inherited-secret-variables-as-before
+  (project! {:env {"TOKEN" token "REGION" "eu"}})
+  (let [{:keys [code out err]} (breto! {:fetch-secret refusing-fetch :getenv {"TOKEN" "from-caller"}}
+                                       "env" "--dir" (path "app"))]
+    (is (= 0 code) err)
+    (is (str/includes? out "REGION"))
+    (is (not (str/includes? out "TOKEN")))
+    (is (not (str/includes? out "from-caller")))
+    (is (str/includes? err "[INFO] TOKEN holds a secret, which breto run supplies"))))

@@ -165,7 +165,7 @@
   ([order opts] (run-order! order opts exec!))
   ([order {:keys [dir env path args vars limits? resolve-secret]} exec]
    (let [[last-name last-command] (last order)
-         resolve-secret (or resolve-secret (secrets/resolver secrets/fetch))]
+         resolve-secret (or resolve-secret (secrets/resolver secrets/fetch #(System/getenv %)))]
      ;; the arguments go to the last command, so one that runs nothing itself
      ;; would drop them and report success
      (when (and (seq args) (not (:run last-command)))

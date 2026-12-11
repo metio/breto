@@ -666,7 +666,8 @@
                           {:dir dir :env vars :args (vec args) :limits? (= :on mode)
                            :path (env/path-value config bin (System/getenv "PATH"))
                            :vars (run/template-vars dir bin (env/homes-dir config dir) platform)
-                           :resolve-secret (secrets/resolver (or (:fetch-secret io) secrets/fetch))}
+                           :resolve-secret (secrets/resolver (or (:fetch-secret io) secrets/fetch)
+                                                             (or (:getenv io) #(System/getenv %)))}
                           (or (:exec io) run/exec!)))
         0))))
 

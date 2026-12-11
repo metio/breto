@@ -14,7 +14,9 @@
   Only breto run fetches a secret, through briko.secret, for the command it
   starts: a :command runs without a shell under a deadline, its stdout is
   read and never put in an error, and its stderr reaches the terminal. Each
-  spec is fetched at most once per run. breto env and the shell hook leave
+  spec is fetched at most once per run, and not at all for a variable that
+  breto run inherited with a non-empty value, which the command gets as it
+  is. breto env and the shell hook leave
   such a variable unset, so no secret reaches the interactive shell, a file
   or a BRETO_* variable."
   (:require [clojure.string :as str]))
@@ -95,17 +97,23 @@
            (throw e)))))
 
 (defn resolver
-  "A function of a variable and its secret spec returning the value, asking
-  `fetch` for each distinct spec at most once. The values stay in memory for
-  the run only."
-  [fetch]
+  "A function of a variable and its secret spec returning the value. When
+  `inherited`, a function of a variable name reading the environment breto
+  run inherited, gives a non-empty value for the variable, that value wins
+  and the spec is not fetched: the caller has supplied the secret already.
+  Otherwise `fetch` is asked for each distinct spec at most once. The values
+  stay in memory for the run only."
+  [fetch inherited]
   (let [fetched (atom {})]
     (fn [k spec]
-      (if-let [[_ value] (find @fetched spec)]
-        value
-        (let [value (fetch k spec)]
-          (swap! fetched assoc spec value)
-          value)))))
+      (let [given (inherited k)]
+        (if (seq given)
+          given
+          (if-let [[_ value] (find @fetched spec)]
+            value
+            (let [value (fetch k spec)]
+              (swap! fetched assoc spec value)
+              value)))))))
 
 (defn resolve-env
   "`env` with each secret spec replaced by the value `resolve-secret`, a
