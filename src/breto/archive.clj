@@ -106,12 +106,14 @@
 (defn- unpack-tar!
   "Unpacks the tar archive `file` into the directory `dest`, dropping
   `strip` leading components of every entry. briko.tar reads plain and
-  gzip archives within `tar-limits`; other compressions (xz, bzip2, zstd)
-  go to the tar program, which needs their compressor installed."
-  [file dest strip]
+  gzip archives within `tar-limits`, telling `on-narrowed` of each member
+  that kept the umask's narrower mode; other compressions (xz, bzip2,
+  zstd) go to the tar program, which needs their compressor installed and
+  applies the umask itself."
+  [file dest strip on-narrowed]
   (if (btar/readable? file)
     (try
-      (btar/unpack! file dest (assoc tar-limits :strip strip))
+      (btar/unpack! file dest (assoc tar-limits :strip strip :on-narrowed on-narrowed))
       (catch clojure.lang.ExceptionInfo e
         (throw (if (or (btar/refusal? e) (contains? bfs/refusal-types (:type (ex-data e))))
                  (unpack-problem file e)
@@ -126,10 +128,11 @@
 (defn- unpack-zip!
   "Unpacks the zip archive `file` into the directory `dest`, dropping
   `strip` leading components of every entry, through briko.zip within
-  `zip-limits`."
-  [file dest strip]
+  `zip-limits`, telling `on-narrowed` of each entry that kept the umask's
+  narrower mode."
+  [file dest strip on-narrowed]
   (try
-    (bzip/unpack! file dest (assoc zip-limits :strip strip))
+    (bzip/unpack! file dest (assoc zip-limits :strip strip :on-narrowed on-narrowed))
     (catch clojure.lang.ExceptionInfo e
       (throw (if (or (bzip/refusal? e) (bfs/refusal? e))
                (unpack-problem file e)
@@ -139,18 +142,38 @@
   "Unpacks `file` into the empty directory `dest`. A raw download is copied in
   under `file-name`, a single compressed file is decompressed under its name
   without the compression suffix. The scratch space sits next to `dest` so that
-  moving out of it never crosses a filesystem."
+  moving out of it never crosses a filesystem.
+
+  Returns the archive members that kept a narrower mode than the archive
+  asks for, as {:file :requested :granted} with :file relative to `dest`:
+  where the umask removed permissions and the system has no
+  /proc/self/fd to add them back through the open file (macOS), the
+  member keeps the mode the umask allowed. A chmod by name could be
+  redirected by a link planted in the tree, so none is made. Empty on
+  Linux."
   [file archive-type file-name dest strip]
   (fs/create-dirs dest)
   (case archive-type
-    :raw (fs/copy file (fs/path dest file-name))
-    (:gz :bz2 :zst) (decompress! file archive-type (fs/path dest (package/unpacked-name file-name)))
-    (let [scratch (fs/create-temp-dir {:dir (fs/parent dest) :prefix ".unpack-"})]
+    :raw (do (fs/copy file (fs/path dest file-name)) [])
+    (:gz :bz2 :zst) (do (decompress! file archive-type (fs/path dest (package/unpacked-name file-name))) [])
+    (let [scratch (fs/create-temp-dir {:dir (fs/parent dest) :prefix ".unpack-"})
+          narrowed (atom [])
+          on-narrowed (fn [report]
+                        (swap! narrowed conj (update report :file #(str (fs/relativize (fs/absolutize scratch) %)))))]
       (try
         (case archive-type
-          :tar (do (unpack-tar! file scratch strip)
-                   (move-into! scratch dest))
-          :zip (do (unpack-zip! file scratch strip)
-                   (move-into! scratch dest)))
+          :tar (unpack-tar! file scratch strip on-narrowed)
+          :zip (unpack-zip! file scratch strip on-narrowed))
+        (move-into! scratch dest)
+        @narrowed
         (finally
           (fs/delete-tree scratch))))))
+
+(defn narrowed-warning
+  "The one warning for the members of an archive that kept a narrower
+  mode, as `unpack!` returns them, or nil when there are none."
+  [narrowed]
+  (when-let [[{:keys [file requested granted]}] (seq narrowed)]
+    (str (count narrowed) (if (= 1 (count narrowed)) " file keeps" " files keep")
+         " a narrower mode than the archive asks for (" file ": " requested " became " granted
+         "): the umask removed permissions this system cannot add back safely, having no /proc/self/fd")))
