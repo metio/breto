@@ -614,6 +614,22 @@ The resolution depends on a cut-off: npm considers only versions published befor
 {"prettier@3.9.10" {:sha256 "…" :asset "package-lock.json" :exclude-newer "2026-10-29T10:12:45Z"}}
 ```
 
+A package whose dependency ships a native addon, such as renovate with re2, misses that addon, since its install script never runs. Some of these publish the addon prebuilt as a release asset for each platform and node ABI, which `:addons` pins by its SHA-256:
+
+```clojure
+{:source {:npm "renovate"
+          :addons {"re2" {:version "1.27.2"
+                          :url "https://github.com/uhop/node-re2/releases/download/{version}/{target}.br"
+                          :file "build/Release/re2.node"
+                          :sha256 {"darwin-arm64-137" "91fe05e5…"
+                                   "linux-x64-137" "49149e03…"
+                                   "linux-musl-x64-137" "5d3df65a…"}}}}}
+```
+
+The key names the package in npm's resolution, and `:version` the version of it the pin was made for: a resolution that installs another version, or none, fails, so a release of renovate that moves re2 needs the pin moved with it. The target is `PLATFORM-ARCH-ABI` as the node that installs the package reports it, such as `darwin-arm64-137`, with `linux-musl` for a node without glibc, the way node-gyp based installers name their prebuilt assets. breto downloads the asset `:url` names for that target, checks it against the hash pinned for it, has node decompress it, brotli for `.br`, gzip for `.gz` and as it is otherwise, into `:file` inside the package, and loads it once with that node. A target without a hash, a download that differs from it, and an addon that node cannot load each fail the install. The metadata of the version records each placed addon with its target and hash, and an installed version whose pin changed is built again.
+
+The ABI is that of the node the package was installed with, the one pinned next to it. Run with a node of another major version, the addon does not load, and renovate falls back to JavaScript's regular expressions as it does without one.
+
 When the resolution differs from the lock, breto keeps the `package-lock.json` it got in `$XDG_STATE_HOME/breto/resolutions/<package>@<version>/` (`~/.local/state` by default) and names it in the report, so it can be compared with the file the lock was made from. The same holds for the `requirements.txt` of a pypi package. Go, uv and cargo builds likewise use the version of `go`, `uv` or `rustup` pinned next to them.
 
 ### Cargo crates

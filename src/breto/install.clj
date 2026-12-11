@@ -379,9 +379,13 @@
         ;; fresh download instead of passing unchecked
         unconfirmed? (boolean (or (if expect-sum (nil? (:sum recorded)) (and expect-sha256 (nil? (:sha256 recorded))))
                                   (some (fn [path] (nil? (get-in recorded [:modules path :sum]))) (keys expect-modules))))
-        ;; a build linked other module versions than the definition pins now
-        rebuilt? (boolean (and recorded (= :go (package/source-kind pkg))
-                               (not= wanted-modules (into (sorted-map) (map (fn [[path {v :version}]] [path v])) (:modules recorded)))))
+        ;; a build linked other module versions, or placed other prebuilt
+        ;; addons, than the definition pins now
+        rebuilt? (boolean (and recorded
+                               (case (package/source-kind pkg)
+                                 :go (not= wanted-modules (into (sorted-map) (map (fn [[path {v :version}]] [path v])) (:modules recorded)))
+                                 :npm (npm/addons-moved? pkg (:addons recorded))
+                                 false)))
         fresh? (or (not (store/installed? config (:name pkg) version
                                           (concat (vals bin-paths) (share/shipped-files pkg))))
                    (and in-place? (nil? recorded))
@@ -405,7 +409,7 @@
                  (let [work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
                        lock (store/hold! work)]
                    (try
-                     (let [{:keys [file signed? bootstrap? sum modules built exclude-newer] :as fetched}
+                     (let [{:keys [file signed? bootstrap? sum modules addons built exclude-newer] :as fetched}
                            (case (package/source-kind pkg)
                              :go (staged io :download context #(golang/build! io pkg release artifact work go expect-sum expect-modules context))
                              :pypi (let [{:keys [file unpacked exclude-newer]}
@@ -413,10 +417,10 @@
                                            #(pypi/build! io pkg release work uv (or (:python pkg) (:python config "3.13"))
                                                          (:python-dir config) exclude-newer context))]
                                      {:file file :built unpacked :exclude-newer exclude-newer})
-                             :npm (let [{:keys [file unpacked exclude-newer]}
+                             :npm (let [{:keys [file unpacked exclude-newer addons]}
                                         (staged io :download context
                                           #(npm/build! io pkg release work npm exclude-newer (pypi/now) context))]
-                                    {:file file :built unpacked :exclude-newer exclude-newer})
+                                    {:file file :built unpacked :exclude-newer exclude-newer :addons addons})
                              :coursier (let [{:keys [file unpacked]}
                                              (staged io :build context #(coursier/build! io pkg release work coursier context))]
                                          {:file file :built unpacked})
@@ -475,6 +479,7 @@
                                                    (cond-> {:sha256 sha256 :asset (:asset artifact) :verified verify? :signed signed?}
                                                      sum (assoc :sum sum)
                                                      modules (assoc :modules modules)
+                                                     addons (assoc :addons addons)
                                                      exclude-newer (assoc :exclude-newer exclude-newer)
                                                      bootstrap? (assoc :signature-bootstrap true)))))
                          {:sha256 sha256 :signed? signed? :bootstrap? bootstrap? :narrowed narrowed}))

@@ -411,6 +411,11 @@
      :advice ["Upstream replaced the asset after it was locked, or the download was corrupted; retry first."
               "If upstream confirms the new file, breto update without --locked installs it and records its hash."
               "Do not delete the entry from the lock file to make this go away: this is what it is there to catch."]}
+    (= :definition origin)
+    {:summary (str "The download of the " asset " differs from the SHA-256 its definition pins.")
+     :facts [(str "Pinned   " expected) (str "Got      " actual)]
+     :advice ["Retry first: an interrupted download produces this."
+              "If it persists, upstream replaced the asset after the pin was made; compare it with the digest the release lists before moving the pin."]}
     :else
     {:summary (str "The download of " asset " does not match its published checksum.")
      :facts [(str "Expected " expected) (str "Got      " actual)]
@@ -747,6 +752,26 @@
             (seq missing) (conj (str "Not in the database: " (str/join ", " missing)))
             (seq invalid) (conj (str "Names breto refuses as file names: " (str/join ", " invalid))))
    :advice ["Correct :scheme or :collections; tlmgr info --list collections of that year names them."]})
+
+(defmethod explain :npm-addon-mismatch [{:keys [package addon expected actual]} _]
+  {:summary (if actual
+              (str package " pins the prebuilt addon of " addon " " expected ", and npm resolved " addon " " actual ".")
+              (str package " pins the prebuilt addon of " addon " " expected ", and npm installed no " addon "."))
+   :facts []
+   :advice [(str "A release of " package " that moved " addon " needs the addon pin of its definition moved too: its :version and the SHA-256 of each target.")
+            "Until the definition follows, install the version of the package the pin was made for."]})
+
+(defmethod explain :npm-addon-unsupported [{:keys [package addon target supported]} _]
+  {:summary (str "The definition of " package " pins no prebuilt addon of " addon " for " target ", the platform and ABI of the node it was installed with.")
+   :facts [(str "Pinned targets: " (str/join ", " supported))]
+   :advice [(str "Add the SHA-256 of the asset for " target " to the pin, if upstream publishes one.")
+            "A node of another major version has another ABI; one the pin covers works."]})
+
+(defmethod explain :npm-addon-failed [{:keys [package addon output]} _]
+  {:summary (str "node could not place the prebuilt addon of " addon " for " package ".")
+   :facts (cond-> [] (not (str/blank? output)) (conj (str "Its output ends with: " (let [o (str/trim output)] (subs o (max 0 (- (count o) 400)))))))
+   :advice ["An addon built for another platform, C library or node ABI does not load; check the asset the pin names."
+            "Rerun with --debug for the whole output."]})
 
 (defmethod explain :env-unwritable [{:keys [project env]} _]
   {:summary (str "breto could not link the environment of " project " in " env ".")
