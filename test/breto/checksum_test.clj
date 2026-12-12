@@ -25,6 +25,13 @@
 (deftest expected-takes-the-only-entry-under-any-name
   (is (= sha256-of-hello (checksum/expected (str sha256-of-hello " mc.RELEASE.2025") "mc.linux-amd64.RELEASE.2025"))))
 
+(deftest a-signed-file-must-name-the-asset
+  (let [named {:named? true}]
+    (is (nil? (checksum/expected (str sha256-of-hello "  toolchains-2026.1.1.tar.gz\n") "toolchains-2099.1.1.tar.gz" nil named)))
+    (is (nil? (checksum/expected (str sha256-of-hello "\n") "toolchains-2099.1.1.tar.gz" nil named)))
+    (is (= sha256-of-hello (checksum/expected (str sha256-of-hello "  toolchains-2099.1.1.tar.gz\n")
+                                              "toolchains-2099.1.1.tar.gz" nil named)))))
+
 (deftest expected-is-nil-when-a-listing-lacks-the-asset
   (is (nil? (checksum/expected (str sha256-of-hello "  other\n" sha256-of-hello "  another") "tool"))))
 

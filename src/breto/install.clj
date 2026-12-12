@@ -61,20 +61,21 @@
   "The hash the checksum document `text` of `artifact` gives its asset: the
   value at the artifact's :checksum-path of a JSON document, the one match of
   its :checksum-match in a text document, else its entry in a checksum
-  listing."
-  [artifact text]
-  (let [{:keys [asset url checksum-url checksum-path checksum-match]} artifact]
-    (or (cond
-          checksum-path (checksum/json-expected checksum-url text checksum-path)
-          checksum-match (checksum/text-expected checksum-url text checksum-match asset)
-          :else (checksum/expected text asset url))
-        (throw (ex-info (cond
-                          checksum-path (str "no hash for " asset " at " (pr-str checksum-path) " in " checksum-url)
-                          checksum-match (str "nothing in " checksum-url " matches the checksum pattern for " asset)
-                          :else (str "no entry for " asset " in " checksum-url))
-                        (cond-> {:breto/problem :checksum-entry-missing :url checksum-url :asset asset
-                                 :entries (when-not (or checksum-path checksum-match) (checksum/listed-names text))}
-                          checksum-match (assoc :pattern checksum-match)))))))
+  listing, which in a `signed?` document must name the asset."
+  ([artifact text] (listed-hash artifact text false))
+  ([artifact text signed?]
+   (let [{:keys [asset url checksum-url checksum-path checksum-match]} artifact]
+     (or (cond
+           checksum-path (checksum/json-expected checksum-url text checksum-path)
+           checksum-match (checksum/text-expected checksum-url text checksum-match asset)
+           :else (checksum/expected text asset url {:named? signed?}))
+         (throw (ex-info (cond
+                           checksum-path (str "no hash for " asset " at " (pr-str checksum-path) " in " checksum-url)
+                           checksum-match (str "nothing in " checksum-url " matches the checksum pattern for " asset)
+                           :else (str "no entry for " asset " in " checksum-url))
+                         (cond-> {:breto/problem :checksum-entry-missing :url checksum-url :asset asset
+                                  :entries (when-not (or checksum-path checksum-match) (checksum/listed-names text))}
+                           checksum-match (assoc :pattern checksum-match))))))))
 
 (defn expected-hash
   "The hash a download must match: the digest GitHub recorded for a release
@@ -180,7 +181,7 @@
         (vreset! outcome signature)
         (staged io :verify context
           #(if-let [want (if checksums
-                           (listed-hash artifact (slurp (str checksums)))
+                           (listed-hash artifact (slurp (str checksums)) true)
                            (expected-hash pkg io release artifact))]
              (checksum/verify! file (:asset artifact) want)
              (throw (ex-info (str (:name pkg) ": nothing to verify " (:asset artifact)
@@ -348,14 +349,19 @@
   install, :signed? when a signature was checked, :bootstrap? when cosign
   itself was installed before any cosign could check it, and :hash-recorded?
   :upstream or :download when an installed version without a recorded hash
-  got upstream's, or, when upstream publishes none, that of a fresh download. Failures carry the stage and release they happened in."
-  [config io pkg {:keys [version activate? verify? expect-sha256 expect-sum expect-modules relock-modules? exclude-newer go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
+  got upstream's, or, when upstream publishes none, that of a fresh download. Failures carry the stage and release they happened in.
+  With `at-least`, a latest release older than that version is passed over
+  for it, with a warning."
+  [config io pkg {:keys [version at-least activate? verify? expect-sha256 expect-sum expect-modules relock-modules? exclude-newer go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
   (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg)}
         _ (when (:unsupported pkg)
             (throw (ex-info (str (:name pkg) " has no release for " (:platform pkg))
                             (assoc context :stage :resolve :breto/problem :unsupported-platform
                                    :platform (:platform pkg) :supported (:supported pkg)))))
         release (staged io :resolve context #(resolve-release pkg io version))
+        passed-over (when (and (nil? version) at-least (version/older? (:version release) at-least))
+                      (:version release))
+        release (if passed-over (staged io :resolve context #(resolve-release pkg io at-least)) release)
         version (:version release)
         pkg (package/at pkg version)
         verify? (and verify? (:verify pkg true))
@@ -496,7 +502,9 @@
                               (staged io :activate context
                                 #(-> (vec (store/activate! config pkg (installed-bin-paths config pkg artifact version) version))
                                      (into (share! config io pkg version)))))
-                     (seq narrowed) (cons (archive/narrowed-warning narrowed)))
+                     (seq narrowed) (cons (archive/narrowed-warning narrowed))
+                     passed-over (cons (str "the latest release " passed-over " is older than the active " version
+                                            ", which stays")))
           recorded (when-not (or fresh? (#{:go :pypi :npm :coursier :texlive} (package/source-kind pkg)))
                      (if verify?
                        (some-> (record-upstream-hash! config pkg io release artifact) (and :upstream))

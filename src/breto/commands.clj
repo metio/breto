@@ -863,9 +863,11 @@
 
 (defn install-registries
   "Installs the releases of the published registries `names`, under sync the
-  version the lock file lists, else the pinned or latest one. Their checksums
-  are signed, so on a host without cosign the built-in cosign comes first.
-  Returns the install results."
+  version the lock file lists, else the pinned or latest one. A latest release
+  older than the active one is passed over, since whoever marks a release
+  latest could otherwise bring back the revocations and lock hashes of an old
+  signed one. Their checksums are signed, so on a host without cosign the
+  built-in cosign comes first. Returns the install results."
   [{:keys [config opts registry io] :as ctx} command names]
   (let [path (:lockfile config)
         entries (when (and (= "sync" command) path (fs/exists? path)) (:entries (lockfile/read-lock path)))
@@ -875,7 +877,9 @@
                        (if-let [entry (get entries name)]
                          (merge (dissoc (lockfile/expectations (lockfile/hashes entry (get registry name))) :exclude-newer)
                                 {:version (:version entry) :verify? (:verify opts true)})
-                         (merge {:version (get-in config [:pins name]) :verify? (:verify opts true)} (locked ctx name)))))))
+                         (merge {:version (get-in config [:pins name]) :verify? (:verify opts true)
+                                 :at-least (store/current-version config name)}
+                                (locked ctx name)))))))
 
 (defn- active-revoked
   "The installed packages whose active version is revoked."

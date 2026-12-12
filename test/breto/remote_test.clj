@@ -58,6 +58,58 @@
                           :run (fn [command] (swap! calls conj (vec command)) {:exit 0 :out "" :err "Verified OK"})
                           :which {"cosign" "/usr/bin/cosign"})})))
 
+(defn- release
+  "The release `version` of acme/toolchains as `files` and `texts` for
+  fake-io: the archive of `world` under that version's name, and a checksum
+  file listing the archive under the name `listed`."
+  [version listed]
+  (let [{:keys [files]} (world)
+        base (str "https://github.com/acme/toolchains/releases/download/" version "/")
+        archive (fs/copy (get files (str registry-base "toolchains-2026.1.1.tar.gz"))
+                         (s/path "files" (str "toolchains-" version ".tar.gz")) {:replace-existing true})
+        sums (s/file! (str "SHA256SUMS-" version) (str (s/sha256 archive) "  " listed "\n"))]
+    {:files {(str base "toolchains-" version ".tar.gz") archive
+             (str base "toolchains_" version "_SHA256SUMS") sums
+             (str base "toolchains_" version "_SHA256SUMS.bundle") (s/file! (str "bundle-" version) "{}")}
+     :texts {(str base "toolchains_" version "_SHA256SUMS") (slurp sums)
+             (str "https://api.github.com/repos/acme/toolchains/releases/tags/" version)
+             (json/generate-string {:tag_name version
+                                    :assets (for [n [(str "toolchains-" version ".tar.gz")
+                                                     (str "toolchains_" version "_SHA256SUMS")
+                                                     (str "toolchains_" version "_SHA256SUMS.bundle")]]
+                                              {:name n :digest nil})})}}))
+
+(defn- update-to!
+  "Runs breto update while the forge marks `latest` the latest release of
+  acme/toolchains, serving `releases` besides those of `world`."
+  [latest & releases]
+  (let [{:keys [files texts]} (world)
+        files (apply merge files (map :files releases))
+        texts (assoc (apply merge texts (map :texts releases))
+                     "https://github.com/acme/toolchains/releases/latest" (str "{\"tag_name\":\"" latest "\"}"))
+        err (java.io.StringWriter.)
+        result (binding [*err* err]
+                 (s/breto! {:registries [entry]} ["update"]
+                           {:io (assoc (s/fake-io files texts (atom []))
+                                       :run (constantly {:exit 0 :out "" :err "Verified OK"})
+                                       :which {"cosign" "/usr/bin/cosign"})}))]
+    (update result :out str err)))
+
+(deftest a-signed-checksum-file-of-one-release-does-not-verify-another
+  (let [{:keys [out]} (update-to! "2099.1.1" (release "2099.1.1" "toolchains-2026.1.1.tar.gz"))]
+    (is (nil? (store/current-version {:store (s/path "store")} "registry-acme-toolchains")) out)
+    (is (str/includes? out "no entry for toolchains-2099.1.1.tar.gz"))))
+
+(deftest update-does-not-move-a-registry-back-to-an-older-signed-release
+  (let [newer (release "2026.2.1" "toolchains-2026.2.1.tar.gz")]
+    (is (= 0 (:code (update-to! "2026.2.1" newer))))
+    (is (= "2026.2.1" (store/current-version {:store (s/path "store")} "registry-acme-toolchains")))
+    (let [{:keys [code out]} (update-to! "2026.1.1" newer)]
+      (is (= 0 code) out)
+      (is (= "2026.2.1" (store/current-version {:store (s/path "store")} "registry-acme-toolchains")))
+      (is (not (fs/exists? (store/version-dir {:store (s/path "store")} "registry-acme-toolchains" "2026.1.1"))))
+      (is (str/includes? out "older than the active 2026.2.1") out))))
+
 (deftest the-default-definition-expects-the-release-workflow-on-main
   (let [definition (remote/definition entry)]
     (is (= "registry-acme-toolchains" (remote/package-name entry)))

@@ -32,10 +32,13 @@
 (defn expected
   "The hash for `asset` in a checksum file. Accepts `sha256sum`-style listings
   and single-entry files, whose one hash is taken whatever name it lists or
-  whether it lists one at all. Entries for files of the same name in several
-  directories are told apart by the end of the asset's `url`."
+  whether it lists one at all, unless `named?`: the name a signed file lists
+  is all that ties its signature to one release, so a signed file must list
+  the asset itself. Entries for files of the same name in several directories
+  are told apart by the end of the asset's `url`."
   ([text asset] (expected text asset nil))
-  ([text asset url]
+  ([text asset url] (expected text asset url {}))
+  ([text asset url {:keys [named?]}]
    (let [lines (->> (str/split-lines text)
                     (map str/trim)
                     (remove str/blank?)
@@ -51,6 +54,7 @@
        (seq matches) (throw (ex-info (str "the checksum file lists " asset " more than once with different hashes")
                                      {:breto/problem :checksum-ambiguous :asset asset :url url
                                       :entries (mapv second matches)}))
+       named? nil
        :else (when-let [[[h]] (seq lines)]
                (when (and (= 1 (count lines)) (hex? h))
                  (str/lower-case h)))))))
