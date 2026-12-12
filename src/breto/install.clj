@@ -332,13 +332,34 @@
                         [command (str (:bin-dir pkg) "/" command)])))
            static)))
 
+(defn- npm-meta!
+  "The metadata `meta` of `version` of `pkg` in the store. For a package from
+  npm whose package-lock.json in the store still hashes to what `meta`
+  recorded, :lock-hashes adds every hash a lock entry may hold for that file,
+  see breto.npm/lock-hashes. Metadata recorded with the hash of the file as
+  npm wrote it gets the hash without deprecation messages, so the lock
+  entries written from it no longer change when a dependency is deprecated."
+  [config pkg version meta]
+  (let [file (fs/path (store/version-dir config (:name pkg) version) "package-lock.json")
+        recorded (some-> (:sha256 meta) str/lower-case)
+        [resolution :as hashes] (when (and recorded (= :npm (package/source-kind pkg)) (fs/regular-file? file))
+                                  (npm/lock-hashes file))]
+    (if (some #{recorded} hashes)
+      (let [meta (assoc meta :sha256 resolution)]
+        (when (not= resolution recorded)
+          (store/write-meta! config (:name pkg) version meta))
+        (assoc meta :lock-hashes (set hashes)))
+      meta)))
+
 (defn install!
   "Installs `pkg` at `version` (latest when nil) and activates it unless
   `:activate?` is false. The download is verified unless `verify?` is false
   or the definition for that version says `:verify false`; `expect-sha256`,
   from a lock file, must match it in any case, and for a :pypi or :npm
   package it is the hash of the resolved requirements or package-lock.json,
-  resolved with the lock file's `exclude-newer` cut-off, and for a :coursier
+  resolved with the lock file's `exclude-newer` cut-off, the latter without
+  its deprecation messages or as npm wrote it, see breto.npm/lock-hashes,
+  and for a :coursier
   package that of the listing of its resolved jars. Returns {:version v
   :installed? bool :verified? bool :sha256 hex}, the hash only for a fresh
   install, :signed? when a signature was checked, :bootstrap? when cosign
@@ -388,9 +409,13 @@
                    unconfirmed?
                    rebuilt?)
         _ (when-not fresh?
-            (let [meta (store/read-meta config (:name pkg) version)]
+            (let [meta (npm-meta! config pkg version (store/read-meta config (:name pkg) version))]
               (staged io :verify context
-                #(doseq [[want have] (into [[expect-sum (:sum meta)] [expect-sha256 (when-not expect-sum (:sha256 meta))]]
+                #(doseq [[want have] (into [[expect-sum (:sum meta)]
+                                            [expect-sha256 (when-not expect-sum
+                                                             (if (some #{(some-> expect-sha256 str/lower-case)} (:lock-hashes meta))
+                                                               expect-sha256
+                                                               (:sha256 meta)))]]
                                            (for [[path {:keys [sum]}] expect-modules]
                                              [sum (get-in meta [:modules path :sum])]))
                          :when (and want have (not= (str/lower-case want) (str/lower-case have)))]
@@ -405,7 +430,7 @@
                  (let [work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
                        lock (store/hold! work)]
                    (try
-                     (let [{:keys [file signed? bootstrap? sum modules built exclude-newer] :as fetched}
+                     (let [{:keys [file as-written signed? bootstrap? sum modules built exclude-newer] :as fetched}
                            (case (package/source-kind pkg)
                              :go (staged io :download context #(golang/build! io pkg release artifact work go expect-sum expect-modules context))
                              :pypi (let [{:keys [file unpacked exclude-newer]}
@@ -413,10 +438,10 @@
                                            #(pypi/build! io pkg release work uv (or (:python pkg) (:python config "3.13"))
                                                          (:python-dir config) exclude-newer context))]
                                      {:file file :built unpacked :exclude-newer exclude-newer})
-                             :npm (let [{:keys [file unpacked exclude-newer]}
+                             :npm (let [{:keys [file lock unpacked exclude-newer]}
                                         (staged io :download context
                                           #(npm/build! io pkg release work npm exclude-newer (pypi/now) context))]
-                                    {:file file :built unpacked :exclude-newer exclude-newer})
+                                    {:file file :as-written lock :built unpacked :exclude-newer exclude-newer})
                              :coursier (let [{:keys [file unpacked]}
                                              (staged io :build context #(coursier/build! io pkg release work coursier context))]
                                          {:file file :built unpacked})
@@ -428,12 +453,15 @@
                            sha256 (checksum/digest "SHA-256" file)
                            unpacked (fs/path work "unpacked")
                            staging (fs/path work "staged")]
-                       (when (and expect-sha256 (not sum))
+                       ;; a lock entry written before breto left npm's deprecation
+                       ;; messages out holds the hash of the file as npm wrote it
+                       (when (and expect-sha256 (not sum)
+                                  (not (and as-written (= (str/lower-case expect-sha256) (checksum/digest "SHA-256" as-written)))))
                          (staged io :verify context
                            #(try (checksum/verify! file (:asset artifact) expect-sha256 :lockfile)
                                  (catch clojure.lang.ExceptionInfo e
                                    (throw (if (and built (= :checksum-mismatch (:breto/problem (ex-data e))))
-                                            (kept-resolution (:name pkg) version file e)
+                                            (kept-resolution (:name pkg) version (or as-written file) e)
                                             e))))))
                        (let [narrowed (when-not (or built in-place?)
                                         (staged io :unpack context

@@ -614,6 +614,8 @@ The resolution depends on a cut-off: npm considers only versions published befor
 {"prettier@3.9.10" {:sha256 "…" :asset "package-lock.json" :exclude-newer "2026-10-29T10:12:45Z"}}
 ```
 
+The hash leaves out the `deprecated` message npm copies from the registry into the entry of each deprecated package. A maintainer can deprecate a release at any time, `--before` does not hold the message back, and it changes nothing that npm installs, so a dependency deprecated after the cut-off would otherwise change the hash of every resolution that includes it. A file without such messages hashes as npm wrote it. A lock entry made before breto left the messages out holds the hash of the whole file and still matches while that file resolves again unchanged; breto then records the hash without the messages, and the next lock file it writes carries that one.
+
 When the resolution differs from the lock, breto keeps the `package-lock.json` it got in `$XDG_STATE_HOME/breto/resolutions/<package>@<version>/` (`~/.local/state` by default) and names it in the report, so it can be compared with the file the lock was made from. The same holds for the `requirements.txt` of a pypi package. Go, uv and cargo builds likewise use the version of `go`, `uv` or `rustup` pinned next to them.
 
 ### Cargo crates
