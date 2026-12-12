@@ -230,6 +230,13 @@
 
 (def ^:private reserved-vars #{:name :tag :version :repo :asset :install-dir :install-dirs :home :homes})
 
+(defn- checksum-pattern-valid?
+  "Whether `pattern` is a regular expression once its placeholders are
+  filled, which happens only when a release is known."
+  [pattern]
+  (and (string? pattern) (not (str/blank? pattern))
+       (try (re-pattern (str/replace pattern #"\{[a-z-]+\}" "x")) (catch Exception _ false))))
+
 (defn- vars-valid? [vars]
   (and (map? vars)
        (every? (fn [[k v]]
@@ -448,8 +455,10 @@
     (not (let [checksum (:checksum pkg)]
            (or (nil? checksum) (string? checksum)
                (and (map? checksum) (= #{:json :hash} (set (keys checksum))) (string? (:json checksum))
-                    (document/path-valid? (:hash checksum))))))
-    (conj ":checksum is a checksum file name or URL, or {:json URL :hash [path]} with a path of keys, indices and field selectors to the hash")
+                    (document/path-valid? (:hash checksum)))
+               (and (map? checksum) (= #{:text :match} (set (keys checksum))) (string? (:text checksum))
+                    (checksum-pattern-valid? (:match checksum))))))
+    (conj ":checksum is a checksum file name or URL, {:json URL :hash [path]} with a path of keys, indices and field selectors to the hash, or {:text URL :match REGEX} whose first group, or else whole match, is the hash")
 
     (and (:signature pkg) (not (get-in pkg [:signature :openpgp]))
          (let [{:keys [bundle identity identity-regexp issuer of]} (:signature pkg)]
@@ -759,14 +768,18 @@
         file-vars (assoc vars :asset asset-name)]
     {:asset asset-name
      :url asset-url
-     :checksum-url (some->> (if (map? checksum) (:json checksum) checksum)
+     :checksum-url (some->> (if (map? checksum) (or (:json checksum) (:text checksum)) checksum)
                             (#(template/render % file-vars))
                             (sibling-url asset-url))
-     :checksum-path (when (map? checksum)
+     :checksum-path (when (:hash checksum)
                       (mapv #(cond (string? %) (template/render % file-vars)
                                    (map? %) (update-vals % (fn [v] (template/render v file-vars)))
                                    :else %)
                             (:hash checksum)))
+     ;; The values fill the pattern as literal text, so a `+` or `.` in an
+     ;; asset name matches only itself.
+     :checksum-match (when-let [pattern (:match checksum)]
+                       (template/render pattern (update-vals file-vars #(some-> % str java.util.regex.Pattern/quote))))
      :signature (when-let [{:keys [bundle] :as sig} signature]
                   (-> sig
                       (cond-> bundle (assoc :bundle-url (sibling-url asset-url (template/render bundle file-vars))))

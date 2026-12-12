@@ -59,18 +59,22 @@
 
 (defn- listed-hash
   "The hash the checksum document `text` of `artifact` gives its asset: the
-  value at the artifact's :checksum-path of a JSON document, else its entry in
-  a checksum listing."
+  value at the artifact's :checksum-path of a JSON document, the one match of
+  its :checksum-match in a text document, else its entry in a checksum
+  listing."
   [artifact text]
-  (let [{:keys [asset url checksum-url checksum-path]} artifact]
-    (or (if checksum-path
-          (checksum/json-expected checksum-url text checksum-path)
-          (checksum/expected text asset url))
-        (throw (ex-info (if checksum-path
-                          (str "no hash for " asset " at " (pr-str checksum-path) " in " checksum-url)
-                          (str "no entry for " asset " in " checksum-url))
-                        {:breto/problem :checksum-entry-missing :url checksum-url :asset asset
-                         :entries (when-not checksum-path (checksum/listed-names text))})))))
+  (let [{:keys [asset url checksum-url checksum-path checksum-match]} artifact]
+    (or (cond
+          checksum-path (checksum/json-expected checksum-url text checksum-path)
+          checksum-match (checksum/text-expected checksum-url text checksum-match asset)
+          :else (checksum/expected text asset url))
+        (throw (ex-info (cond
+                          checksum-path (str "no hash for " asset " at " (pr-str checksum-path) " in " checksum-url)
+                          checksum-match (str "nothing in " checksum-url " matches the checksum pattern for " asset)
+                          :else (str "no entry for " asset " in " checksum-url))
+                        (cond-> {:breto/problem :checksum-entry-missing :url checksum-url :asset asset
+                                 :entries (when-not (or checksum-path checksum-match) (checksum/listed-names text))}
+                          checksum-match (assoc :pattern checksum-match)))))))
 
 (defn expected-hash
   "The hash a download must match: the digest GitHub recorded for a release

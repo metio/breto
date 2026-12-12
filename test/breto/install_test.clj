@@ -317,6 +317,32 @@
            (dissoc (install (checksum/digest "SHA-256" file)) :sha256)))
     (is (= "zig" (slurp (str (fs/path (:bin-dir cfg) "zig")))))))
 
+(deftest text-checksums-verify-the-download
+  (let [cfg (config)
+        file (fs/path *root* "cmdline-tools")
+        _ (spit (str file) "tools")
+        base "https://dl.example.org/android/repository/"
+        index (str base "repository2-3.xml")
+        url (str base "commandlinetools-mac-17093898_latest")
+        pkg (s/normalize {:name "cmdline-tools" :source {:text index :match "commandlinetools-mac-(\\d+)_latest"}
+                          :tag-prefix "" :asset "commandlinetools-mac-{version}_latest" :url (str base "{asset}")
+                          :checksum {:text index
+                                     :match "<checksum type=\"sha1\">([0-9a-fA-F]+)</checksum>\\s*<url>{asset}</url>"}})
+        install (fn [hash]
+                  (install/install! cfg (fake-io {url file}
+                                                 {index (str "<archive><checksum type=\"sha1\">" hash "</checksum>\n"
+                                                             "  <url>commandlinetools-mac-17093898_latest</url></archive>\n"
+                                                             "<archive><checksum type=\"sha1\">" (apply str (repeat 40 "1")) "</checksum>\n"
+                                                             "  <url>commandlinetools-linux-17093898_latest</url></archive>\n")})
+                                    pkg {}))
+        problem #(try (install %) nil
+                      (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e))))]
+    (is (= :checksum-mismatch (problem (apply str (repeat 40 "0")))))
+    (is (= :checksum-format (problem "abc")))
+    (is (not (fs/exists? (fs/path (:bin-dir cfg) "cmdline-tools"))))
+    (is (= {:version "17093898" :installed? true :verified? true}
+           (dissoc (install (checksum/digest "SHA-1" file)) :sha256)))))
+
 (deftest vars-read-from-a-document-name-the-download
   (let [cfg (config)
         file (fs/path *root* "jdtls.tar")

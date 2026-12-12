@@ -390,12 +390,17 @@
               (seq sums) (conj (str "Checksum-like assets in " tag ": " (str/join ", " sums))))
      :advice (unverified-advice sums tag version)}))
 
-(defmethod explain :checksum-entry-missing [{:keys [asset url entries]} _]
-  {:summary (str "The checksum file does not list " asset ".")
-   :facts (cond-> [(str "Checked " url)]
-            (seq entries) (conj (str "It lists: " (str/join ", " (closest asset entries 5)))))
-   :advice ["If the file lists the asset under another name, the asset itself may have been renamed; check :asset."
-            "If the checksum file covers other assets only, point :checksum at the right one."]})
+(defmethod explain :checksum-entry-missing [{:keys [asset url entries pattern]} _]
+  (if pattern
+    {:summary (str "The checksum pattern finds no hash for " asset ".")
+     :facts [(str "Checked " url) (str "Pattern: " pattern)]
+     :advice ["If the document names the asset differently, the asset itself may have been renamed; check :asset."
+              "If the document changed its layout, adjust the :match of :checksum."]}
+    {:summary (str "The checksum file does not list " asset ".")
+     :facts (cond-> [(str "Checked " url)]
+              (seq entries) (conj (str "It lists: " (str/join ", " (closest asset entries 5)))))
+     :advice ["If the file lists the asset under another name, the asset itself may have been renamed; check :asset."
+              "If the checksum file covers other assets only, point :checksum at the right one."]}))
 
 (defmethod explain :checksum-mismatch [{:keys [asset expected actual origin kept]} _]
   (cond
@@ -567,10 +572,14 @@
    :advice [(str "breto update " package " without --locked installs its latest release and adds it to the lock file.")
             "Then commit the lock file so other machines install the same version."]})
 
-(defmethod explain :checksum-ambiguous [{:keys [asset url entries]} _]
-  {:summary (str "The checksum file lists " asset " under several paths with different hashes.")
-   :facts [(str "Entries: " (str/join ", " entries)) (str "Download: " url)]
-   :advice ["Set :url so that its path ends with the entry for this platform, or point :checksum at a per-platform file."]})
+(defmethod explain :checksum-ambiguous [{:keys [asset url entries pattern checksum-url]} _]
+  (if pattern
+    {:summary (str "The checksum pattern for " asset " matches more than once.")
+     :facts [(str "Checked " checksum-url) (str "Pattern: " pattern) (str "Matches: " (str/join ", " entries))]
+     :advice ["Make the :match of :checksum single out the entry of this asset, for example with {asset} in it."]}
+    {:summary (str "The checksum file lists " asset " under several paths with different hashes.")
+     :facts [(str "Entries: " (str/join ", " entries)) (str "Download: " url)]
+     :advice ["Set :url so that its path ends with the entry for this platform, or point :checksum at a per-platform file."]}))
 
 (defmethod explain :invalid-project [{:keys [file problems]} _]
   {:summary (str "The project file " file " is not valid.")

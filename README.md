@@ -453,7 +453,7 @@ A package is a file `<name>.edn` in a registry directory, and its file name is t
 | `:platforms` | The platforms with releases, each with the keys that differ there; see [Platforms](#platforms). | required, except for sources built on the machine |
 | `:url` | Template for the download URL. | the GitHub release asset |
 | `:tag-prefix` | Text before the version in a tag: `v1.2.3` is version `1.2.3`. | `"v"` |
-| `:checksum` | Template for a checksum file, next to the asset unless it is a full URL, or `{:json URL :hash [path]}` for a hash inside a JSON or YAML document. | none |
+| `:checksum` | Template for a checksum file, next to the asset unless it is a full URL, `{:json URL :hash [path]}` for a hash inside a JSON or YAML document, or `{:text URL :match REGEX}` for the one hash a pattern finds in a text, HTML or XML document. | none |
 | `:strip` | Leading path components to drop when unpacking, counted as `tar --strip-components` does, a leading `./` included. | `0` |
 | `:layout` | `:binary` keeps only the files named in `:bins`; `:tree` keeps the whole archive. | `:binary` |
 | `:bins` | Command name to path inside the unpacked archive. | the package name, or the asset itself when it is not an archive, without `.gz`, `.bz2` or `.zst` when it is a compressed single file |
@@ -679,6 +679,13 @@ Some projects publish their hashes in a JSON index instead. `{:json URL :hash [p
 
 ```clojure
 :checksum {:json "https://ziglang.org/download/index.json" :hash ["{version}" "x86_64-linux" "shasum"]}
+```
+
+Others list them in an HTML page or an XML document. `{:text URL :match REGEX}` takes the hash from the one place the regular expression matches in that document: its first group, or else the whole match. The pattern is a template whose placeholders are filled before matching, each as literal text, so a `.` or `+` in an asset name matches only itself. breto refuses the download when the pattern matches nothing, matches more than once, or matches something that is no hash, and never installs it unverified instead. Google's repository index of the Android SDK lists the SHA-1 of each archive right before its name:
+
+```clojure
+:checksum {:text "https://dl.google.com/android/repository/repository2-3.xml"
+           :match "<checksum type=\"sha1\">([0-9a-f]{40})</checksum>\\s*<url>{asset}</url>"}
 ```
 
 A download with neither a digest nor a checksum file is refused unless `--no-verify` is given. A failed digest lookup, for example once the API limit is reached, falls back to the checksum file when there is one and fails otherwise.

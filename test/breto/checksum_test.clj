@@ -89,3 +89,40 @@
         (is (nil? (checksum/verify! file "tool" (str/upper-case want))))
         (is (= want (checksum/digest ({32 "MD5" 40 "SHA-1" 64 "SHA-256" 128 "SHA-512"} (count want)) file))))
       (finally (fs/delete file)))))
+
+(def ^:private android-repository
+  (str "<archive><complete><size>1</size>\n"
+       "  <checksum type=\"sha1\">5B48DD166DF0F8C1FD468A2420F1B763DF069A9C</checksum>\n"
+       "  <url>commandlinetools-mac_arm64-17093898_latest.zip</url>\n"
+       "</complete></archive>\n"
+       "<archive><complete><size>2</size>\n"
+       "  <checksum type=\"sha1\">cb496b3939f2e07eb999cf766d5201641c485d2f</checksum>\n"
+       "  <url>commandlinetools-mac_x86_64-17093898_latest.zip</url>\n"
+       "</complete></archive>\n"))
+
+(def ^:private android-match
+  "<checksum type=\"sha1\">([0-9a-fA-F]+)</checksum>\\s*<url>\\Qcommandlinetools-mac_arm64-17093898_latest.zip\\E</url>")
+
+(defn- problem [f]
+  (try (f) nil (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e)))))
+
+(deftest text-documents-give-the-hash-the-pattern-matches
+  (is (= "5b48dd166df0f8c1fd468a2420f1b763df069a9c"
+         (checksum/text-expected android-repository android-match "commandlinetools-mac_arm64-17093898_latest.zip")))
+  (is (= sha256-of-hello (checksum/text-expected (str "sha256: " sha256-of-hello "\n") "[0-9a-f]{64}" "tool"))))
+
+(deftest text-documents-without-a-match-give-nothing
+  (is (nil? (checksum/text-expected android-repository
+                                    "<checksum type=\"sha1\">([0-9a-f]+)</checksum>\\s*<url>\\Qother.zip\\E</url>"
+                                    "other.zip"))))
+
+(deftest text-documents-with-several-matches-are-refused
+  (is (= :checksum-ambiguous
+         (problem #(checksum/text-expected android-repository "<checksum type=\"sha1\">([0-9a-fA-F]+)</checksum>" "tool"))))
+  (is (= :checksum-ambiguous
+         (problem #(checksum/text-expected (str sha256-of-hello "\n" sha256-of-hello "\n") "([0-9a-f]{64})" "tool")))))
+
+(deftest text-documents-refuse-a-match-that-is-no-hash
+  (is (= :checksum-format (problem #(checksum/text-expected "sum: abc123" "sum: (\\w+)" "tool"))))
+  (is (= :checksum-format (problem #(checksum/text-expected (str "sum: " (subs sha256-of-hello 1)) "sum: (\\w+)" "tool"))))
+  (is (= :checksum-format (problem #(checksum/text-expected (str "sum: " (str/replace sha256-of-hello "2" "g")) "sum: (\\w+)" "tool")))))

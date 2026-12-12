@@ -64,6 +64,28 @@
      (when (and (string? value) (hex? value))
        (str/lower-case value)))))
 
+(defn text-expected
+  "The hash `pattern` matches in the document `text` for `asset`: its first
+  group, or the whole match without one, or nil when nothing matches. A
+  pattern that matches more than once is refused even where the matches
+  agree, since it does not single out one entry, and so is a match that is
+  no hex hash of a known length. `url`, where `text` came from, goes into
+  the refusals."
+  ([text pattern asset] (text-expected nil text pattern asset))
+  ([url text pattern asset]
+   (let [matches (re-seq (re-pattern pattern) text)
+         value #(if (string? %) % (or (some identity (rest %)) (first %)))]
+     (cond
+       (empty? matches) nil
+       (next matches) (throw (ex-info (str "the checksum pattern matches " (count matches) " times for " asset)
+                                      {:breto/problem :checksum-ambiguous :asset asset :pattern pattern :checksum-url url
+                                       :entries (mapv value matches)}))
+       :else (let [h (value (first matches))]
+               (if (hex? h)
+                 (str/lower-case h)
+                 (throw (ex-info (str "unrecognised checksum for " asset ": " h)
+                                 {:breto/problem :checksum-format :asset asset :checksum h :checksum-url url}))))))))
+
 (defn verify!
   "Throws unless `file` hashes to the hex string `want`. The algorithm follows
   from the length of `want`; `origin` names where `want` came from when it is
