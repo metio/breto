@@ -85,6 +85,23 @@
     (is (= reason (package/revocation pkg "1.0.0")))
     (is (= "bad build" (package/revocation pkg "0.9.0")))))
 
+(deftest revocations-of-chained-history-entries-add-up
+  (testing "of the top level"
+    (let [pkg (s/normalize {:name "alpha" :source {:github "acme/alpha"} :asset "alpha"
+                            :history [{:before "2.0.0" :revoked {"0.5.0" reason}}
+                                      {:before "1.0.0" :revoked {"0.9.0" "broken"}}]}
+                           "linux-x86_64")]
+      (is (= reason (package/revocation pkg "0.5.0")))
+      (is (= "broken" (package/revocation pkg "0.9.0")))
+      (is (nil? (package/revocation pkg "1.5.0")))))
+  (testing "of a platform entry"
+    (let [pkg (s/normalize {:name "alpha" :source {:github "acme/alpha"} :asset "alpha"
+                            :platforms {"linux-x86_64" {:history [{:before "2.0.0" :revoked {"0.5.0" reason}}
+                                                                  {:before "1.0.0" :revoked {"0.9.0" "broken"}}]}}}
+                           "linux-x86_64")]
+      (is (= reason (package/revocation pkg "0.5.0")))
+      (is (= "broken" (package/revocation pkg "0.9.0"))))))
+
 (deftest a-revoked-latest-release-falls-back-to-the-newest-other-one
   (let [{:keys [io requests]} (world {"1.0.0" reason})
         {:keys [code out]} (breto! {} io "install" "alpha")]
