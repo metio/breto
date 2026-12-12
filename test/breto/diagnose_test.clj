@@ -182,6 +182,21 @@
   (is (str/includes? (advice {:breto/problem :checksum-mismatch :asset "a" :expected "0" :actual "1"} {})
                      "Do not bypass")))
 
+(deftest checksum-patterns-that-miss-or-repeat-say-to-adjust-the-match
+  (let [missing (diagnose/diagnose (ex-info "failed" {:breto/problem :checksum-entry-missing :asset "a.zip"
+                                                       :url "https://example.org/r.xml" :pattern "<url>\\Qa.zip\\E</url>"})
+                                   {})
+        ambiguous (diagnose/diagnose (ex-info "failed" {:breto/problem :checksum-ambiguous :asset "a.zip"
+                                                         :checksum-url "https://example.org/r.xml" :pattern "([0-9a-f]{40})"
+                                                         :entries ["aa" "bb"]})
+                                     {})]
+    (is (str/includes? (:summary missing) "pattern"))
+    (is (some #(str/includes? % "https://example.org/r.xml") (:facts missing)))
+    (is (str/includes? (str/join "\n" (:advice missing)) ":match"))
+    (is (str/includes? (:summary ambiguous) "more than once"))
+    (is (some #(str/includes? % "aa, bb") (:facts ambiguous)))
+    (is (str/includes? (str/join "\n" (:advice ambiguous)) ":match"))))
+
 (deftest missing-compressors-are-named
   (is (str/includes? (advice {:breto/problem :unpack-failed :file "x.tar.xz"
                               :stderr "tar (child): xz: Cannot exec: No such file or directory"} {})

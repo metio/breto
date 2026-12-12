@@ -219,6 +219,28 @@
                 (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e)))))
         (pr-str checksum))))
 
+(deftest text-checksums-quote-the-values-they-template
+  (let [pkg (s/normalize {:name "cmdline-tools" :source {:text "https://example.org/r.xml" :match "x"}
+                          :tag-prefix "" :asset "tools+{version}(mac).zip" :url "https://dl.example.org/{asset}"
+                          :checksum {:text "https://example.org/{version}/r.xml"
+                                     :match "<checksum>([0-9a-f]{40})</checksum><url>{asset}</url>"}})
+        artifact (package/artifact pkg {:tag "1.2" :version "1.2"})
+        pattern (re-pattern (:checksum-match artifact))]
+    (is (= "https://example.org/1.2/r.xml" (:checksum-url artifact)))
+    (is (nil? (:checksum-path artifact)))
+    (is (re-find pattern (str "<checksum>" (apply str (repeat 40 "a")) "</checksum><url>tools+1.2(mac).zip</url>")))
+    (is (nil? (re-find pattern (str "<checksum>" (apply str (repeat 40 "a")) "</checksum><url>toolss1X2mac.zip</url>"))))))
+
+(deftest text-checksums-need-a-url-and-a-pattern
+  (doseq [checksum [{:text "u"} {:match "a"} {:text "u" :match ""} {:text "u" :match "("} {:text "u" :match "a" :hash ["a"]}
+                    {:text 1 :match "a"} {:text "u" :json "u" :match "a"}]]
+    (is (= :invalid-package
+           (try (s/normalize {:name "x" :source {:github "a/x"} :asset "x" :checksum checksum}) nil
+                (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e)))))
+        (pr-str checksum)))
+  (is (map? (s/normalize {:name "x" :source {:github "a/x"} :asset "x"
+                          :checksum {:text "u" :match "<a>([0-9a-f]{40})</a>\\s*{asset}"}}))))
+
 (deftest vars-read-from-a-document-come-from-the-release
   (let [pkg (s/normalize {:name "jdtls" :source {:text "https://example.org/latest.txt"} :tag-prefix ""
                                 :asset "jdtls-{version}-{build}.tar.gz" :url "https://example.org/{version}/{asset}"
