@@ -616,6 +616,8 @@ The resolution depends on a cut-off: npm considers only versions published befor
 {"prettier@3.9.10" {:sha256 "…" :asset "package-lock.json" :exclude-newer "2026-10-29T10:12:45Z"}}
 ```
 
+The hash leaves out the `deprecated` message npm copies from the registry into the entry of each deprecated package. A maintainer can deprecate a release at any time, `--before` does not hold the message back, and it changes nothing that npm installs, so a dependency deprecated after the cut-off would otherwise change the hash of every resolution that includes it. A file without such messages hashes as npm wrote it. A lock entry made before breto left the messages out holds the hash of the whole file and still matches while that file resolves again unchanged; breto then records the hash without the messages, and the next lock file it writes carries that one.
+
 A package whose dependency ships a native addon, such as renovate with re2, misses that addon, since its install script never runs. Some of these publish the addon prebuilt as a release asset for each platform and node ABI, which `:addons` pins by its SHA-256:
 
 ```clojure
