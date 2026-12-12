@@ -371,7 +371,8 @@
   "The keys of the certificate `key`, armored or binary, whose primary key
   must have the v4 fingerprint `pinned`. Each key carries :role, :can-sign?,
   :expires (seconds, nil for never), :revoked? and, when it cannot sign,
-  the :reason."
+  the :reason. A subkey counts as revoked when the primary key is, and
+  expires no later than the primary key does."
   [key pinned]
   (let [[head & more] (remove #(#{10 12} (:tag %)) (read-packets key "PGP PUBLIC KEY BLOCK"))
         _ (when-not (= 6 (:tag head)) (malformed! "the key does not start with a public key packet"))
@@ -395,6 +396,7 @@
                              :can-sign? (boolean (and primary-self (not= :unsupported (:type primary))
                                                       (or (nil? (key-flags primary-self))
                                                           (pos? (bit-and (key-flags primary-self) 0x02))))))
+          earliest (fn [& ts] (some->> (seq (remove nil? ts)) (apply min)))
           subkeys (for [{:keys [tag body sigs]} others :when (= 14 tag)
                         :let [sub (public-key body)
                               parts [prefix (key-hash-prefix body)]
@@ -404,8 +406,8 @@
                               back (some-> binding (any-value 32) signature)
                               back-valid? (boolean (and back (= 0x19 (:type back)) (self-signed? sub back parts)))]]
                     (assoc sub :role :subkey
-                           :revoked? (boolean (some #(= 0x28 (:type %)) valid))
-                           :expires (some-> binding (expiry 9 (:created sub)))
+                           :revoked? (boolean (or (:revoked? primary-key) (some #(= 0x28 (:type %)) valid)))
+                           :expires (earliest (some-> binding (expiry 9 (:created sub))) (:expires primary-key))
                            :can-sign? (boolean (and binding flags (pos? (bit-and flags 0x02)) back-valid?
                                                     (not= :unsupported (:type sub))))
                            :reason (cond (nil? binding) "no valid binding signature from the primary key"

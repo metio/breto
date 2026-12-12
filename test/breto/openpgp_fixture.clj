@@ -123,8 +123,9 @@
   map of :key, :flags, :expires (seconds after its creation), :back? (a
   primary key binding signature, true by default, hashed with :back-hash),
   :binding? (true by default) and :revoked?. :primary-flags sets the primary key's flags,
-  :revoked? revokes it, and :self-hash the hash of its self-signatures."
-  [primary & {:keys [subkeys primary-flags revoked? self-hash binding-time] :or {primary-flags 0x03 self-hash 10}}]
+  :primary-expires its expiry in seconds after its creation, :revoked?
+  revokes it, and :self-hash the hash of its self-signatures."
+  [primary & {:keys [subkeys primary-flags primary-expires revoked? self-hash binding-time] :or {primary-flags 0x03 self-hash 10}}]
   (let [t (or binding-time (:created primary))
         uid (.getBytes "Fixture Key <fixture@example.org>" "UTF-8")
         prefix (key-prefix (:body primary))]
@@ -134,7 +135,8 @@
              (packet 2 (sign primary 0x20 [prefix] :hashed [(created-at t) (issuer-fingerprint primary)])))
            (packet 13 uid)
            (packet 2 (sign primary 0x13 [prefix (uid-prefix uid)] :hash self-hash
-                           :hashed [(created-at t) (key-flags primary-flags) (issuer-fingerprint primary)]))
+                           :hashed (cond-> [(created-at t) (key-flags primary-flags) (issuer-fingerprint primary)]
+                                     primary-expires (conj (key-expires primary-expires)))))
            (for [{:keys [key flags expires back? binding? revoked? back-hash] :or {back? true binding? true back-hash 10}} subkeys
                  :let [parts [prefix (key-prefix (:body key))]
                        back (when back? (sign key 0x19 parts :hash back-hash :hashed [(created-at t) (issuer-fingerprint key)]))]

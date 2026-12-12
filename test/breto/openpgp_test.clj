@@ -140,6 +140,30 @@
     (is (some #(str/includes? % "is revoked")
               (:reasons (reasons #(verify cert (:fingerprint primary) (f/data-signature primary "data" (+ t0 10)) file now)))))))
 
+(deftest a-revoked-primary-key-takes-its-subkeys-along
+  (let [primary (f/keypair :rsa t0)
+        sub (f/keypair :rsa t0)
+        cert (f/certificate primary :revoked? true :subkeys [{:key sub :flags 0x02}])
+        file (s/file! "data" "data")]
+    (is (some #(str/includes? % "is revoked")
+              (:reasons (reasons #(verify cert (:fingerprint primary) (f/data-signature sub "data" (+ t0 10)) file now)))))
+    (is (every? :revoked? (openpgp/certificate cert (:fingerprint primary))))))
+
+(deftest a-subkey-signs-nothing-after-its-primary-key-expired
+  (let [primary (f/keypair :rsa t0)
+        sub (f/keypair :rsa t0)
+        cert (f/certificate primary :primary-expires 1000 :subkeys [{:key sub :flags 0x02 :expires 100000}])
+        file (s/file! "data" "data")]
+    (testing "a signature made before the primary key expired verifies"
+      (is (verify cert (:fingerprint primary) (f/data-signature sub "data" (+ t0 999)) file now)))
+    (testing "a signature made after it does not, though the subkey's own expiry is later"
+      (is (some #(str/includes? % "had expired")
+                (:reasons (reasons #(verify cert (:fingerprint primary) (f/data-signature sub "data" (+ t0 5000)) file now))))))
+    (testing "a subkey without an expiry of its own inherits the primary key's"
+      (let [cert (f/certificate primary :primary-expires 1000 :subkeys [{:key sub :flags 0x02}])]
+        (is (some #(str/includes? % "had expired")
+                  (:reasons (reasons #(verify cert (:fingerprint primary) (f/data-signature sub "data" (+ t0 5000)) file now)))))))))
+
 (deftest data-signatures-need-a-strong-hash-and-a-valid-time
   (let [primary (f/keypair :rsa t0)
         cert (f/certificate primary)
