@@ -605,9 +605,9 @@
       (invalid! definition (str ":platforms " (pr-str p) " cannot change :source, :name or :platforms")))))
 
 (defn- over-shared
-  "The keys of the platform entry `over` merged over the shared definition
-  `shared`, with the :revoked maps of both merged, so a platform entry adds
-  revocations without dropping the shared ones."
+  "The keys of the platform or history entry `over` merged over the
+  definition `shared` it applies to, with the :revoked maps of both merged,
+  so an entry adds revocations without dropping those it applies over."
   [shared over]
   (cond-> (merge shared over)
     (and (map? (:revoked shared)) (map? (:revoked over)))
@@ -647,7 +647,7 @@
             layered (concat (map #(vector :base %) history) (map #(vector :platform %) (:history entry)))
             entries (sort-by (comp :before second) #(version/compare %2 %1) layered)
             steps (rest (reductions (fn [[b p] [layer e]]
-                                      (if (= :base layer) [(merge b (dissoc e :before)) p] [b (merge p (dissoc e :before))]))
+                                      (if (= :base layer) [(over-shared b (dissoc e :before)) p] [b (over-shared p (dissoc e :before))]))
                                     [base over] entries))]
         (assoc (complete (over-shared base over) platform)
                :history (mapv (fn [[_ e] [b p]] {:before (:before e) :package (complete (over-shared b p) platform)})
