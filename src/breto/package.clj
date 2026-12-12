@@ -145,6 +145,41 @@
   (and (string? s) (not (str/blank? s)) (not (str/starts-with? s "/"))
        (not-any? #{".."} (str/split s #"/"))))
 
+(def ^:private npm-name
+  "A package name on the npm registry, which may be scoped."
+  #"(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*")
+
+(defn- addon-valid?
+  "Whether `addon` pins a prebuilt native addon: the exact :version of its
+  package, the https :url of the asset, a template that names the {target},
+  the relative path :file of the addon inside the package, and :sha256, the
+  hash of the asset of each target, named PLATFORM-ARCH-ABI like
+  darwin-arm64-137 or linux-musl-x64-127."
+  [{:keys [version url file sha256] :as addon}]
+  (and (map? addon)
+       (= #{:version :url :file :sha256} (set (keys addon)))
+       (string? version) (re-matches #"[0-9A-Za-z.+-]+" version)
+       (string? url) (str/starts-with? url "https://") (str/includes? url "{target}")
+       (relative-path? file) (not (re-find #"[*?\[]" file))
+       (map? sha256) (seq sha256)
+       (every? (fn [[target hash]]
+                 (and (string? target) (re-matches #"[a-z0-9]+(-[a-z0-9]+)*-[0-9]+" target)
+                      (string? hash) (re-matches #"[0-9a-fA-F]{64}" hash)))
+               sha256)))
+
+(defn- npm-addon-problems
+  "What is wrong with the :addons of an :npm `source`, which maps the name of
+  each package in the resolution whose native addon breto places to its pin."
+  [{:keys [addons] :as source}]
+  (cond
+    (not (contains? source :addons)) []
+    (not (and (map? addons) (seq addons)
+              (every? #(and (string? %) (re-matches npm-name %)) (keys addons))
+              (every? addon-valid? (vals addons))))
+    [(str ":source :addons maps an npm package name to {:version V :url \"https://…/{target}.br\" :file \"build/Release/x.node\""
+          " :sha256 {\"darwin-arm64-137\" HEX …}}, a SHA-256 for each PLATFORM-ARCH-ABI target")]
+    :else []))
+
 (defn- completions-valid? [completions]
   (and (map? completions)
        (every? (fn [[k v]]
@@ -292,8 +327,14 @@
 
     (and (= :npm (source-kind pkg))
          (not (and (string? (:npm source))
-                   (re-matches #"(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*" (:npm source)))))
+                   (re-matches npm-name (:npm source)))))
     (conj ":source {:npm NAME} names a package on the npm registry, such as prettier or @biomejs/biome")
+
+    (and (contains? source :addons) (not= :npm (source-kind pkg)))
+    (conj ":source :addons pins prebuilt native addons of an :npm source")
+
+    (= :npm (source-kind pkg))
+    (into (npm-addon-problems source))
 
     (and (= :cargo (source-kind pkg))
          (not (and (string? (:cargo source)) (re-matches #"[A-Za-z0-9][A-Za-z0-9_-]{0,63}" (:cargo source)))))
