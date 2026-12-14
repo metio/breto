@@ -74,7 +74,7 @@
 (deftest runs-that-stop-early-replace-the-last-report
   (let [world (kind!)]
     (s/breto! {:packages ["kind"]} ["update"] world)
-    (spit (path "packages" "broken.edn") "{:source")
+    (spit (path "packages" "@broken.edn") "{:members")
     (is (thrown? Exception (s/breto! {:packages ["kind"]} ["update"] world)))
     (let [{:keys [out]} (s/breto! {} ["report" "update" "--brief"])
           lines (str/split-lines out)]

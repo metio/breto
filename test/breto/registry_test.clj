@@ -77,12 +77,12 @@
   (let [dir (fs/create-temp-dir)]
     (try
       (spit (str (fs/path dir "bad.edn")) "{:source")
-      (let [data (try (s/load-registry [(str dir)]) nil
+      (let [data (try (registry/lookup (s/load-registry [(str dir)]) "bad") nil
                       (catch clojure.lang.ExceptionInfo e (ex-data e)))]
         (is (= :invalid-package (:breto/problem data)))
         (is (= [(str (fs/path dir "bad.edn"))] (:files data))))
       (spit (str (fs/path dir "bad.edn")) "{:source {:github \"a/b\"} :layout :weird :platforms {\"linux-x86_64\" {:asset \"b\"}}}")
-      (let [data (try (registry/load-registry nil [(str dir)] "linux-x86_64") nil
+      (let [data (try (registry/lookup (registry/load-registry nil [(str dir)] "linux-x86_64") "bad") nil
                       (catch clojure.lang.ExceptionInfo e (ex-data e)))]
         (is (some #(re-find #":layout" %) (:problems data)))
         (is (= [(str (fs/path dir "bad.edn"))] (:files data))))

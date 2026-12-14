@@ -6,6 +6,7 @@
             [breto.groups :as groups]
             [breto.lockfile :as lockfile]
             [breto.project :as project]
+            [breto.registry :as registry]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))
@@ -39,7 +40,7 @@
 (deftest a-deep-definition-is-an-invalid-package
   (s/define! "alpha" {:source {:github "acme/alpha"} :asset "alpha"})
   (spit (path "packages" "beta.edn") deep)
-  (let [data (problem #(s/load-registry [(path "packages")]))]
+  (let [data (problem #(registry/lookup (s/load-registry [(path "packages")]) "beta"))]
     (is (= :invalid-package (:breto/problem data)))
     (is (= "beta" (:package data)))))
 

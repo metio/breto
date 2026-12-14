@@ -405,7 +405,7 @@ The `:locked` hook can commit the lock file where it is shared, for example in a
 
 A run that found every package up to date, or had nothing to do, runs no `:finished` hook, so a timer that runs `breto update` every hour notifies only when something happened. A failure always fires it. `breto report` shows the last run of each command either way. `update` and `sync` install the published registries, the named packages and the missing versions of projects in separate batches, and `install`, `test`, `env`, `run` and `exec` install a missing published registry before their packages; the `:finished` hook runs once per command, after the store lock is released, and its `{summary}`, `{installed}`, `{failed}` and `{current}` count the packages of every batch. A command that stops with an error after a batch still runs it for the packages that batch installed or failed.
 
-Every placeholder value is also in the hook's environment as `BRETO_<NAME>`, e.g. `BRETO_PACKAGE`, so a script can read them without arguments. A `:notify` hook additionally gets `{title}`, `{message}` and `{urgency}`. A run that stops before it reaches any package, for example on a broken definition, runs no hooks.
+Every placeholder value is also in the hook's environment as `BRETO_<NAME>`, e.g. `BRETO_PACKAGE`, so a script can read them without arguments. A `:notify` hook additionally gets `{title}`, `{message}` and `{urgency}`. A run that stops before it reaches any package, for example on a broken group, runs no hooks.
 
 `:notifier :auto` uses `notify-send` on Linux and the BSDs and `osascript` on macOS, each only when it is installed. On other systems, or for another tool, set `:notifier` to a command that takes the title and message as arguments, such as `["my-notifier" "{title}" "{message}"]`.
 
@@ -421,7 +421,7 @@ With a configuration that is managed declaratively, for example from dotfiles, `
 
 `install`, `update`, `outdated`, `gc` and `uninstall` keep going past a failing package. Each failure is reported with the stage it happened in (resolve, download, verify, unpack, place or activate), the facts breto could establish, and what to do about it. For a download that returns 404, for example, breto lists the release's assets closest to the expected name and suggests an `:asset` template, or a `:history` entry when only newer releases changed their naming. Rate limits (the hourly limit used up, told apart from GitHub's secondary limit on bursts and from refusals for another reason, whose message breto shows), moved repositories, tag prefixes, archive layouts and missing checksums get the same treatment. The exit code is 1 when any package failed.
 
-The last run of each command is saved to `$XDG_STATE_HOME/breto/last-run.edn`, and updated after every package while a run is still going, so `breto report` shows what a scheduled run did after the fact and how far a running one got. A command that stops before reaching any package, for example on a broken definition, saves its error as its report, so the report never shows an older run as the latest. `breto report` loads no definitions and works while one is broken.
+The last run of each command is saved to `$XDG_STATE_HOME/breto/last-run.edn`, and updated after every package while a run is still going, so `breto report` shows what a scheduled run did after the fact and how far a running one got. A command that stops before reaching any package, for example on a broken group, saves its error as its report, so the report never shows an older run as the latest. `breto report` loads no definitions and works while one is broken.
 
 A scheduled update can show its failures as a desktop notification from an `OnFailure=` unit:
 
@@ -430,6 +430,8 @@ A scheduled update can show its failures as a desktop notification from an `OnFa
 Type=oneshot
 ExecStart=/usr/bin/sh -c 'notify-send --urgency=critical "Software installations failed" "$$(breto report update gc --brief)"'
 ```
+
+A definition that does not load, such as one a registry release writes in a form only a newer breto reads, leaves out that package alone. Every command names it once on stderr and works with the others, so `breto update breto` can install the breto that reads it. A command that names the package, such as `breto info` or `breto install`, fails with the problems of its definition, and `breto doctor` lists every definition that does not load. A group or a project file that does not load still stops the command.
 
 `breto doctor` checks the environment breto depends on. `--debug` adds every HTTP request and the stack trace of each failure.
 

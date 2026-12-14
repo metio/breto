@@ -119,21 +119,37 @@
       (set (map groups/package-of specs)))
     (catch Exception _ nil)))
 
+(defn- warn-broken!
+  "Names on stderr each definition of `registry` that did not load and is
+  not in the set `warned` yet, and adds it there, so a registry loaded again
+  after the published registries were installed warns about each once."
+  [registry warned]
+  (binding [*out* *err*]
+    (doseq [[name e] (registry/broken registry)
+            :when (not (contains? @warned name))]
+      (swap! warned conj name)
+      (println (str "[WARN] the definition of " name " does not load, so " name " is left out: " (ex-message e)
+                    (when-let [files (seq (:files (ex-data e)))] (str " (" (str/join ", " files) ")"))
+                    "; a registry can use a form only a newer breto reads, which breto update breto installs")))))
+
 (defn- with-registry
   "`ctx` with the registry and groups loaded and the groups in :packages
   expanded into their members, and :reload to load them again. A published
   registry is read from its active release, and its package comes first in
   :packages. One not installed yet is left out with a warning, except under
   the commands that install it first; until then their :packages holds only
-  what loads. A project command reads only the definitions `reachable`
-  names. doctor runs without a registry when it fails to load,
-  since diagnosing that is its job, and report needs none, so a broken
-  definition still leaves the last run readable."
+  what loads. A definition that does not load is left out with a warning,
+  so the other packages, breto itself among them, can still be installed.
+  A project command reads only the definitions `reachable` names. doctor
+  runs without a registry when it fails to load, since diagnosing that is
+  its job, and report needs none, so a broken group still leaves the last
+  run readable."
   [ctx command]
   (let [entries (get-in ctx [:config :registries])
         remotes (published (:config-path ctx) entries)
         builtin (into (or (catalog/builtin) (sorted-map))
                       (for [entry remotes] [(str (remote/package-name entry) ".edn") (pr-str (remote/definition entry))]))
+        warned (atom #{})
         load (fn load [ctx]
                (let [config (:config ctx)
                      missing (remove #(remote/dir config %) remotes)
@@ -146,8 +162,9 @@
                      (doseq [entry missing]
                        (println (str "[WARN] the registry " (remote/label entry) " is not installed, so its packages and groups are missing; breto update installs it")))))
                  (-> ctx
-                     (assoc :registry (registry/load-registry builtin dirs (platform/current config)
-                                                            (when (project-commands command) (reachable ctx groups names)))
+                     (assoc :registry (doto (registry/load-registry builtin dirs (platform/current config)
+                                                                    (when (project-commands command) (reachable ctx groups names)))
+                                        (warn-broken! warned))
                             :groups groups
                             :locks (registry/load-locks dirs lockfile/read-lock)
                             :published (vec names) :reload #(load ctx))

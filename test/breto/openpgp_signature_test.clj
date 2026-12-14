@@ -63,12 +63,12 @@
     (is (not (store/installed? {:store (path "store")} "tool" "1.2.3" ["tool"])))))
 
 (deftest a-definition-whose-key-does-not-match-its-fingerprint-is-invalid
-  (let [e (try (install {:openpgp (assoc (openpgp @signer) :fingerprint (:fingerprint @stranger)) :bundle "{asset}.asc"} @signer)
-               nil
-               (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-    (is (= :invalid-package (:breto/problem e)))
-    (is (str/includes? (first (:problems e)) (str ":signature :openpgp :key cannot serve: the key's fingerprint is "
-                                                  (:fingerprint @signer) ", not the pinned " (:fingerprint @stranger))))))
+  (let [{:keys [code out]} (install {:openpgp (assoc (openpgp @signer) :fingerprint (:fingerprint @stranger)) :bundle "{asset}.asc"} @signer)]
+    (is (= 1 code))
+    (is (str/includes? out "The definition of tool is invalid."))
+    (is (str/includes? out (str ":signature :openpgp :key cannot serve: the key's fingerprint is "
+                                (:fingerprint @signer) ", not the pinned " (:fingerprint @stranger))))
+    (is (not (store/installed? {:store (path "store")} "tool" "1.2.3" ["tool"])))))
 
 (deftest openpgp-signatures-need-a-bundle-and-no-cosign-fields
   (doseq [signature [{:openpgp (openpgp @signer)}

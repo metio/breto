@@ -10,6 +10,7 @@
             [breto.hooks :as hooks]
             [breto.install :as install]
             [breto.package :as package]
+            [breto.registry :as registry]
             [breto.remote :as remote]
             [breto.report :as report]
             [breto.search :as search]
@@ -57,6 +58,21 @@
   (apply check :fail "The definitions do not load, so the checks below see none" (str/join "; " (cons (or summary message) facts))
          advice))
 
+(defn- defined?
+  "Whether a registry defines `name`, also when its definition does not load."
+  [registry name]
+  (or (contains? registry name) (contains? (registry/broken registry) name)))
+
+(defn broken-check
+  "The definitions that do not load, which every command leaves out."
+  [registry]
+  (if-let [broken (seq (registry/broken registry))]
+    (check :fail "Definitions do not load, so their packages are left out" (str/join ", " (keys broken))
+           (str "Each one: " (str/join "; " (map (comp ex-message val) broken)))
+           "A registry can use a form only a newer breto reads; breto update breto installs it."
+           "Otherwise fix the definition; breto info PKG shows the problem.")
+    (check :ok "Every definition loads" nil)))
+
 (defn config-check [config-path {:keys [registries packages] :as config} registry]
   (concat
    [(if (fs/exists? config-path)
@@ -78,7 +94,7 @@
        :else
        (check :fail "A registry directory is missing" dir
               "Fix the path under :registries, or clone the registry there.")))
-   (when-let [unknown (seq (remove registry packages))]
+   (when-let [unknown (seq (remove (partial defined? registry) packages))]
      [(check :fail "Configured packages have no definition" (str/join ", " unknown)
              "Fix the names under :packages, or add definitions to a registry.")])))
 
@@ -92,7 +108,7 @@
 
 (defn store-check [{:keys [store bin-dir] :as config} registry]
   (let [installed (store/installed-packages config)
-        orphans (remove registry installed)
+        orphans (remove (partial defined? registry) installed)
         leftovers (for [name installed
                         entry (fs/list-dir (store/package-dir config name))
                         :when (re-find #"^\.(work|staging)-" (str (fs/file-name entry)))]
@@ -345,6 +361,7 @@
   (concat (tools-check)
           (dirs-check config)
           (config-check config-path config registry)
+          [(broken-check registry)]
           (store-check config registry)
           (revoked-check config registry)
           [(superseded-check config registry)

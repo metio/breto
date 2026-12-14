@@ -61,6 +61,21 @@
             (and (map? (:revoked earlier)) (map? (:revoked pkg)))
             (assoc :revoked (merge (:revoked earlier) (:revoked pkg))))))
 
+(defn- layered
+  "[definitions failed] after the catalog entry `entry` is read and merged
+  over the definition of its name. A definition that does not read or merge
+  is broken: the error goes under its name in `failed`, and a later file of
+  that name merges over nothing it could trust, unless it stands alone with
+  :replace true."
+  [[acc failed] [_ file-name :as entry]]
+  (let [name (str (fs/strip-ext file-name))]
+    (try (let [pkg (read-file entry)]
+           (if (and (contains? failed name) (not (:replace pkg)))
+             [acc failed]
+             [(update acc name layer pkg) (dissoc failed name)]))
+         (catch clojure.lang.ExceptionInfo e
+           [(dissoc acc name) (assoc failed name e)]))))
+
 (defn load-registry
   "Package definitions from `builtin`, the files built into breto, and `dirs`,
   keyed by name. A definition in a later directory is merged over the one
@@ -69,16 +84,32 @@
   key by key into those of the definition it is merged over. Every definition is resolved
   for `platform`. With `wanted`, a set of package names, only their files are
   read: a registry holds thousands of definitions, and reading one costs
-  milliseconds, so a command that knows the packages it needs reads those."
+  milliseconds, so a command that knows the packages it needs reads those.
+
+  A definition that does not load is left out, and its error is kept in the
+  metadata, where `broken` reads it and `lookup` throws it. A registry
+  release can use a definition form that only a newer breto reads, and
+  refusing the whole registry for it would also refuse the install of that
+  newer breto."
   ([builtin dirs platform] (load-registry builtin dirs platform nil))
   ([builtin dirs platform wanted]
    (let [keep? (if wanted
                  #(contains? wanted (str (fs/strip-ext %)))
                  (complement groups/group-name?))
-         merged (reduce (fn [acc pkg] (update acc (:name pkg) layer pkg))
-                        {}
-                        (map read-file (catalog/entries builtin dirs keep?)))]
-     (update-vals merged #(normalize platform %)))))
+         [merged failed] (reduce layered [{} (sorted-map)] (catalog/entries builtin dirs keep?))
+         [resolved failed] (reduce-kv (fn [[acc failed] name pkg]
+                                        (try [(assoc acc name (normalize platform pkg)) failed]
+                                             (catch clojure.lang.ExceptionInfo e
+                                               [acc (assoc failed name e)])))
+                                      [{} failed]
+                                      merged)]
+     (with-meta resolved {::broken failed}))))
+
+(defn broken
+  "The definitions `registry` left out because they do not load: package
+  name -> the error that loading it threw, sorted by name."
+  [registry]
+  (or (::broken (meta registry)) (sorted-map)))
 
 (defn- sample-version
   "A version `pkg` can render a release for without asking upstream."
@@ -154,8 +185,13 @@
                   (str "the group " group-name " pins " spec ", which is revoked: " reason))]
     (vec (concat (keep :problem read) located unsupported groups revoked))))
 
-(defn lookup [registry name]
+(defn lookup
+  "The definition of `name`. A definition that did not load throws its own
+  error, so a command naming it fails as it would have while loading."
+  [registry name]
   (or (get registry name)
+      (when-let [e (get (broken registry) name)]
+        (throw (ex-info (ex-message e) (ex-data e) e)))
       (throw (ex-info (str "unknown package " name)
                       {:breto/problem :unknown-package :package name :known (sort (keys registry))}))))
 
