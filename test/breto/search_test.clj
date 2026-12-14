@@ -135,7 +135,7 @@
       (is (= {:github "mikefarah/yq"} (:source (get (s/load-registry [(path "packages") overlay]) "yq")))))
     (testing "another project under the same name"
       (spit (path "overlay" "yq.edn") (pr-str (s/everywhere {:source {:github "kislyuk/yq"} :asset "yq"})))
-      (let [data (try (s/load-registry [(path "packages") overlay]) nil
+      (let [data (try (registry/lookup (s/load-registry [(path "packages") overlay]) "yq") nil
                       (catch clojure.lang.ExceptionInfo e (ex-data e)))]
         (is (= :invalid-package (:breto/problem data)))
         (is (= [(path "packages" "yq.edn") (path "overlay" "yq.edn")] (:files data)))

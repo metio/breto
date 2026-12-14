@@ -487,7 +487,7 @@
    :facts (cond-> (vec problems)
             (seq files) (conj (str "Defined in: " (str/join ", " files))))
    :advice ["Fix the definition; breto info PKG shows it once it loads."
-            "Every command loads all definitions, so one broken file stops them all; breto report and breto doctor still run."]})
+            "The commands that do not name it leave it out. A registry can use a form only a newer breto reads, which breto update breto installs."]})
 
 (defmethod explain :not-installed [{:keys [package version installed]} _]
   {:summary (str package " " version " is not installed.")

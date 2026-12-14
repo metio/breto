@@ -95,7 +95,9 @@
                                  (s/breto! {:env-dir (path "envs")} ["env" "--no-install" "--dir" (path "app")] {:io io}))]
         (is (= 0 code))
         (is (str/includes? out (str "export BRETO_PROJECT='" (path "app") "'")))))
-    (testing "a command over the whole registry still reads it, and refuses it"
-      (is (= :invalid-package
-             (try (s/breto! {} ["search" "alpha"] {:io io}) nil
-                  (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e)))))))))
+    (testing "a command over the whole registry still reads it, and leaves it out with a warning"
+      (let [err (java.io.StringWriter.)
+            {:keys [code out]} (binding [*err* err] (s/breto! {} ["search" "alpha"] {:io io}))]
+        (is (= 0 code))
+        (is (str/includes? out "alpha"))
+        (is (str/includes? (str err) "the definition of broken does not load"))))))
