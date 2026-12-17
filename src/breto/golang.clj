@@ -24,8 +24,14 @@
   flags of the user's own shell cannot change the build, a go.work of the
   user's cannot add modules to it, and the variables that exempt modules from
   the checksum database are pinned, since that check is the only one a module
-  without a lock file gets. GOPROXY stays the user's: it chooses where modules
-  come from, and the database checks them whichever proxy serves them.
+  without a lock file gets.
+
+  GOENV is off because go fills every variable the process leaves empty from
+  the file `go env -w` writes, so a GOPRIVATE or GOFLAGS there would undo
+  these pins; $GOROOT/go.env still supplies go's defaults. That file may also
+  name the user's GOPROXY, which is not pinned: it chooses where modules come
+  from, and the database checks them whichever proxy serves them, so
+  `build!` passes on the proxy go reports before GOENV is turned off.
 
   The variables that choose the target platform are emptied, which go reads
   as unset, so the binary is built for the platform the installed go runs on.
@@ -33,7 +39,7 @@
   GOARCH, would otherwise make go refuse to install into GOBIN, or build a
   tool for a CPU level the host lacks."
   [gobin]
-  (merge {"GOBIN" (str gobin) "GOTOOLCHAIN" "local" "CGO_ENABLED" "0" "GOFLAGS" "" "GOWORK" "off"
+  (merge {"GOBIN" (str gobin) "GOENV" "off" "GOTOOLCHAIN" "local" "CGO_ENABLED" "0" "GOFLAGS" "" "GOWORK" "off"
           "GOSUMDB" "sum.golang.org" "GONOSUMDB" "" "GONOSUMCHECK" "" "GOPRIVATE" "" "GOINSECURE" ""}
          (zipmap ["GOOS" "GOARCH" "GO386" "GOAMD64" "GOARM" "GOARM64" "GOMIPS" "GOMIPS64" "GOPPC64" "GORISCV64" "GOWASM"]
                  (repeat ""))))
@@ -50,6 +56,12 @@
       (throw (ex-info (str "go " (str/join " " args) " failed: " (str/trim (str err)))
                       (assoc context :breto/problem :go-failed :command (vec (cons "go" args)) :output (str/trim (str err out))))))
     out))
+
+(defn- user-proxy
+  "The GOPROXY of the user's own go environment, the shell's or the one `go
+  env -w` wrote, as `go` reports it in `dir`; nil when it reports none."
+  [io go dir context]
+  (not-empty (str/trim (run! io go dir {"GOTOOLCHAIN" "local" "GOFLAGS" "" "GOWORK" "off"} ["env" "GOPROXY"] context))))
 
 (defn generated?
   "Whether `pkg` links extra modules into a main package breto generates."
@@ -182,7 +194,8 @@
                     (assoc context :breto/problem :go-missing))))
   (let [module (get-in pkg [:source :go])
         gobin (fs/path work "gobin")
-        env (environment gobin)
+        proxy (user-proxy io go work context)
+        env (cond-> (environment gobin) proxy (assoc "GOPROXY" proxy))
         sum (module-sum io go work env (str module "@" (:tag release)) context)
         _ (check-sum! pkg release module (:tag release) sum expect-sum context)
         extras (into (sorted-map)
