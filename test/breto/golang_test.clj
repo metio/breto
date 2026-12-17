@@ -19,14 +19,17 @@
   "A go command that answers `mod download -json` with a module hash naming
   the version, and for `install` writes a script into GOBIN named as go names
   binaries, after the last element that is not a major version, logging the
-  environment it ran with. For a generated main package it keeps a copy of
-  main.go and go.mod, lists the go.mod requirements for `mod edit -json`,
-  the version of each replaced by $FAKE_SELECT when set, and for `build`
-  writes a script to the -o path."
+  environment it ran with. It answers `env GOPROXY` with $FAKE_PROXY, the
+  proxy of the user's own go environment. For a generated main package it
+  keeps a copy of main.go and go.mod, lists the go.mod requirements for `mod
+  edit -json`, the version of each replaced by $FAKE_SELECT when set, and for
+  `build` writes a script to the -o path."
   []
   (s/file! "go" (str "#!/bin/sh\n"
+                     "if [ \"$*\" = 'env GOPROXY' ]; then echo \"$FAKE_PROXY\"; exit 0; fi\n"
                      "echo \"GOOS=$GOOS GOARCH=$GOARCH GOARM=$GOARM GOAMD64=$GOAMD64\" >> " (path "target.log") "\n"
-                     "echo \"GOTOOLCHAIN=$GOTOOLCHAIN CGO_ENABLED=$CGO_ENABLED GOFLAGS=$GOFLAGS GOSUMDB=$GOSUMDB GONOSUMDB=$GONOSUMDB GOPRIVATE=$GOPRIVATE GOINSECURE=$GOINSECURE\" >> " (path "go.log") "\n"
+                     "echo \"GOTOOLCHAIN=$GOTOOLCHAIN CGO_ENABLED=$CGO_ENABLED GOFLAGS=$GOFLAGS GOSUMDB=$GOSUMDB GONOSUMDB=$GONOSUMDB GOPRIVATE=$GOPRIVATE GOINSECURE=$GOINSECURE GOENV=$GOENV\" >> " (path "go.log") "\n"
+                     "echo \"GOPROXY=$GOPROXY\" >> " (path "proxy.log") "\n"
                      "case \"$1 $2\" in\n"
                      "  'mod download') target=$4; printf '{\"Path\":\"%s\",\"Version\":\"%s\",\"Sum\":\"h1:%s\"}' \"${target%@*}\" \"${target#*@}\" \"${target#*@}\" ;;\n"
                      "  'mod tidy') pwd > " (path "build.dir") "; cp main.go " (path "main.go.seen") "; cp go.mod " (path "go.mod.seen") " ;;\n"
@@ -51,7 +54,7 @@
         (is (< (str/index-of out "go 1.0.0") (str/index-of out "govulncheck 1.9.0")))))
     (is (= "#!/bin/sh\necho golang.org/x/vuln/cmd/govulncheck v1.9.0\n" (slurp (path "bin" "govulncheck"))))
     (is (= "h1:v1.9.0" (:sum (store/read-meta {:store (path "store")} "govulncheck" "1.9.0"))))
-    (is (every? #(= "GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS= GOSUMDB=sum.golang.org GONOSUMDB= GOPRIVATE= GOINSECURE=" %) (str/split-lines (slurp (path "go.log")))))))
+    (is (every? #(= "GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS= GOSUMDB=sum.golang.org GONOSUMDB= GOPRIVATE= GOINSECURE= GOENV=off" %) (str/split-lines (slurp (path "go.log")))))))
 
 (deftest a-go-package-is-built-for-the-host-whatever-the-shell-targets
   (testing "a cross-build matrix exporting a foreign target does not reach go install"
@@ -61,6 +64,32 @@
       (is (= 0 code) out)
       (is (seq (slurp (path "target.log"))))
       (is (every? #(= "GOOS= GOARCH= GOARM= GOAMD64=" %) (str/split-lines (slurp (path "target.log"))))))))
+
+(deftest the-users-go-env-file-cannot-exempt-modules-from-the-checksum-database
+  (is (= "off" (get (golang/environment "gobin") "GOENV")))
+  (testing "go itself reads none of what go env -w wrote"
+    (if-let [go (fs/which "go")]
+      (let [goenv (s/file! "goenv" (str "GONOSUMDB=*\nGONOSUMCHECK=1\nGOPRIVATE=*\nGOINSECURE=*\n"
+                                        "GOFLAGS=-mod=mod\nGOSUMDB=off\nGOOS=plan9\nGOPROXY=https://env-file.invalid\n"))
+            vars ["GONOSUMDB" "GOPRIVATE" "GOINSECURE" "GOFLAGS" "GOSUMDB" "GOOS" "GOHOSTOS" "GOPROXY"]
+            {:keys [exit out err]} (proc/run-in {:command (concat [(str go) "env"] vars)
+                                                 :env (merge {"GOENV" goenv "GOPROXY" "https://user.invalid"}
+                                                             (golang/environment (path "gobin")))})
+            values (zipmap vars (str/split-lines out))]
+        (is (= 0 exit) err)
+        (is (= {"GONOSUMDB" "" "GOPRIVATE" "" "GOINSECURE" "" "GOFLAGS" "" "GOSUMDB" "sum.golang.org"
+                "GOPROXY" "https://user.invalid"}
+               (dissoc values "GOOS" "GOHOSTOS")))
+        (is (= (get values "GOHOSTOS") (get values "GOOS"))))
+      (println "no go on PATH; skipping the run of the real go"))))
+
+(deftest the-users-go-proxy-still-chooses-where-modules-come-from
+  (let [io (assoc (world) :run-in (fn [command]
+                                    (proc/run-in (update command :env #(merge {"FAKE_PROXY" "https://proxy.example.com,direct"} %)))))
+        {:keys [code out]} (s/breto! {} ["install" "go" "govulncheck"] {:io io})]
+    (is (= 0 code) out)
+    (is (seq (slurp (path "proxy.log"))))
+    (is (every? #(= "GOPROXY=https://proxy.example.com,direct" %) (str/split-lines (slurp (path "proxy.log")))))))
 
 (deftest build-tags-reach-go-install
   (let [io (world)]
