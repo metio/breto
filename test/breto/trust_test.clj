@@ -167,6 +167,10 @@
                 "PATH" "BRETO_X"]]
     (is (seq (command/env-problems {name "x"})) name)
     (is (command/refused-env-name? name) name))
+  (testing "the configuration git and vim read wherever they run"
+    (doseq [name ["XDG_CONFIG_HOME" "VIMINIT" "EXINIT" "GVIMINIT" "TERMINFO_DIRS"]]
+      (is (seq (command/env-problems {name "x"})) name)
+      (is (command/refused-env-name? name) name)))
   (doseq [name ["JAVA_HOME" "NODE_OPTIONS" "SOURCE_DATE_EPOCH" "GOFLAGS" "KUBECONFIG" "LDFLAGS" "GITHUB_TOKEN"]]
     (is (empty? (command/env-problems {name "x"})) name))
   (testing "in a project file, a command and a package definition"

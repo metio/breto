@@ -15,18 +15,20 @@
   directory, not only the project's tools, load or run code the project
   chose: the dynamic loader's (LD_*, DYLD_*, GCONV_PATH), the shell's
   start-up files, prompts, options and exported functions, the home
-  directory every dotfile is found through, and the programs git, ssh,
-  sudo and terminal tools start on their own (all of GIT_*, the askpass
-  helpers, editors and pagers). Options of a toolchain's runtime, such as
-  NODE_OPTIONS or JAVA_TOOL_OPTIONS, stay allowed, because projects set
-  them for their own tools; the user's allowance of the project file
-  covers them. Each entry is an exact name, or a prefix when it ends in *."
+  directory and the configuration directory dotfiles are found through
+  (git reads its global configuration below XDG_CONFIG_HOME), terminal
+  descriptions, and the programs git, ssh, sudo and terminal tools start
+  on their own (all of GIT_*, the askpass helpers, editors, the commands
+  vim runs at start-up, and pagers). Options of a toolchain's runtime,
+  such as NODE_OPTIONS or JAVA_TOOL_OPTIONS, stay allowed, because
+  projects set them for their own tools; the user's allowance of the
+  project file covers them. Each entry is an exact name, or a prefix when it ends in *."
   ["PATH" "BRETO_*"
    "LD_*" "DYLD_*" "GCONV_PATH" "LOCPATH" "HOSTALIASES"
    "BASH_ENV" "ENV" "BASH_FUNC_*" "PROMPT_COMMAND" "PS0" "PS1" "PS2" "PS3" "PS4"
-   "SHELLOPTS" "BASHOPTS" "IFS" "CDPATH" "GLOBIGNORE" "ZDOTDIR" "HOME" "SHELL" "TERMINFO" "INPUTRC"
+   "SHELLOPTS" "BASHOPTS" "IFS" "CDPATH" "GLOBIGNORE" "ZDOTDIR" "HOME" "XDG_CONFIG_HOME" "SHELL" "TERMINFO" "TERMINFO_DIRS" "INPUTRC"
    "GIT_*" "SSH_ASKPASS" "SSH_ASKPASS_REQUIRE" "SUDO_ASKPASS" "SSH_AUTH_SOCK"
-   "EDITOR" "VISUAL" "PAGER" "MANPAGER" "BROWSER" "LESSOPEN" "LESSCLOSE"])
+   "EDITOR" "VISUAL" "VIMINIT" "GVIMINIT" "EXINIT" "PAGER" "MANPAGER" "BROWSER" "LESSOPEN" "LESSCLOSE"])
 
 (defn refused-env-name?
   "Whether `name` is one of `refused-env-names`."
