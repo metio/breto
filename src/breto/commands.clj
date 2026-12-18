@@ -496,30 +496,38 @@
   "The project at or above --dir with its bin directory linked: the project
   with :bin, :vars and :code 0, after installing the versions it needs that
   are missing unless --no-install, or with the failing :code of that install.
-  Warnings about the project files go to stderr."
-  [{:keys [config registry groups opts] :as ctx} command]
-  (let [start (or (:dir opts) ".")
-        dir (or (project/find-dir start)
-                (throw (ex-info (str "no " project/file-name " or " project/local-file-name " in "
-                                     (fs/absolutize start) " or above it")
-                                {:breto/problem :no-project :dir (str (fs/absolutize start))})))
-        {:keys [warnings] :as proj} (project groups registry dir)
-        _ (binding [*out* *err*] (run! #(println (str "[WARN] " %)) warnings))
-        missing (for [[spec targets] (project-targets config registry proj)
-                      :when (nil? targets)]
-                  spec)
-        _ (when (and (seq missing) (false? (:install opts)))
-            (throw (ex-info (str "the project needs " (str/join ", " missing) ", which " (if (= 1 (count missing)) "is" "are") " not installed")
-                            {:breto/problem :env-missing :missing (vec missing) :project dir})))
-        code (if (seq missing)
-               (binding [*out* *err*]
-                 (with-store-lock ctx #(installing ctx command (vec missing) (project-install opts) (:specs proj))))
-               0)]
-    (if (pos? code)
-      (assoc proj :code code)
-      (let [{:keys [vars bin warnings]} (link-project! ctx proj)]
-        (binding [*out* *err*] (run! #(println (str "[WARN] " %)) warnings))
-        (assoc proj :code 0 :vars vars :bin bin)))))
+  Warnings about the project files go to stderr. With `verdict`, a function
+  of the project directory giving the user's decision about its files, the
+  decision is taken again once the files are loaded: anything but :allowed
+  gives {:dir :verdict} and nothing is installed or linked, so a file
+  rewritten after an earlier check never takes effect unallowed."
+  ([ctx command] (prepared-project! ctx command nil))
+  ([{:keys [config registry groups opts] :as ctx} command verdict]
+   (let [start (or (:dir opts) ".")
+         dir (or (project/find-dir start)
+                 (throw (ex-info (str "no " project/file-name " or " project/local-file-name " in "
+                                      (fs/absolutize start) " or above it")
+                                 {:breto/problem :no-project :dir (str (fs/absolutize start))})))
+         {:keys [warnings] :as proj} (project groups registry dir)
+         decided (if verdict (verdict dir) :allowed)]
+     (if (not= :allowed decided)
+       {:dir dir :verdict decided}
+       (let [_ (binding [*out* *err*] (run! #(println (str "[WARN] " %)) warnings))
+             missing (for [[spec targets] (project-targets config registry proj)
+                           :when (nil? targets)]
+                       spec)
+             _ (when (and (seq missing) (false? (:install opts)))
+                 (throw (ex-info (str "the project needs " (str/join ", " missing) ", which " (if (= 1 (count missing)) "is" "are") " not installed")
+                                 {:breto/problem :env-missing :missing (vec missing) :project dir})))
+             code (if (seq missing)
+                    (binding [*out* *err*]
+                      (with-store-lock ctx #(installing ctx command (vec missing) (project-install opts) (:specs proj))))
+                    0)]
+         (if (pos? code)
+           (assoc proj :code code)
+           (let [{:keys [vars bin warnings]} (link-project! ctx proj)]
+             (binding [*out* *err*] (run! #(println (str "[WARN] " %)) warnings))
+             (assoc proj :code 0 :vars vars :bin bin))))))))
 
 (defn- declared-links
   "Command -> target for the active version of every package :packages
@@ -582,7 +590,8 @@
         (do (when-let [line (trust/refusal dir verdict)]
               (binding [*out* *err*] (println line)))
             :breto/not-allowed)
-        (entered-env ctx)))
+        (entered-env ctx (when-not (= "github" (:shell opts))
+                           #(trust/status (trust-store ctx) (:groups ctx) %)))))
     (let [shell (case (:shell opts) "fish" :fish "github" :github :sh)
           code (env/leaving shell (path-for ctx nil))]
       (when-not (str/blank? code) (println code))
@@ -594,11 +603,20 @@
   (if (= :fish shell) (shell/quote-fish (str s)) (shell/quote-sh (str s))))
 
 (defn- entered-env
-  "What `env` prints for a project the user allowed."
-  [{:keys [config opts] :as ctx}]
-  (let [{:keys [code dir files bin vars] :as proj} (prepared-project! ctx "env")]
-      (if (pos? code)
+  "What `env` prints for a project the user allowed, `verdict` taking the
+  decision again on the files it loads; see `prepared-project!`."
+  [{:keys [config opts] :as ctx} verdict]
+  (let [{:keys [code dir files bin vars] :as proj} (prepared-project! ctx "env" verdict)]
+      (cond
+        (:verdict proj)
+        (do (when-let [line (trust/refusal dir (:verdict proj))]
+              (binding [*out* *err*] (println line)))
+            :breto/not-allowed)
+
+        (pos? code)
         code
+
+        :else
         (let [shell (case (:shell opts) "fish" :fish "github" :github :sh)
               enter? (:enter opts)
               on-enter (when enter? (:on-enter proj))
@@ -812,7 +830,11 @@
                (not (= :allowed (trust/status (trust-store ctx) groups dir)))
                (throw (ex-info (str "the project files of " dir " changed and are not allowed")
                                {:breto/problem :not-allowed :dir dir}))
-               :else (:code (prepared-project! ctx "exec")))]
+               :else (let [{:keys [verdict code]} (prepared-project! ctx "exec" #(trust/status (trust-store ctx) groups %))]
+                       (when verdict
+                         (throw (ex-info (str "the project files of " dir " changed and are not allowed")
+                                         {:breto/problem :not-allowed :dir dir})))
+                       code))]
     (cond
       (nil? dir)
       (throw (ex-info (str "no " project/file-name " or " project/local-file-name " in "
