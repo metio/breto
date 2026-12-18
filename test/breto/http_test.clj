@@ -730,3 +730,21 @@
       (fn [a]
         (is (http/exists? (str a "/asset") (recording-waits waits)))
         (is (= 2 @seen))))))
+
+(deftest existence-answers-false-only-for-a-missing-asset
+  (with-servers [(fn [{:keys [uri]}]
+                   (case uri
+                     "/gone" {:status 410}
+                     "/busy" {:status 503}
+                     "/slow" {:status 429 :headers {"Retry-After" "7"}}
+                     "/forbidden" {:status 403 :headers {"X-RateLimit-Remaining" "0"}}
+                     "/no-head" {:status 405}
+                     {:status 404}))]
+    (fn [a]
+      (is (false? (http/exists? (str a "/missing") no-wait)))
+      (is (false? (http/exists? (str a "/gone") no-wait)))
+      (doseq [[path status] [["/busy" 503] ["/slow" 429] ["/forbidden" 403] ["/no-head" 405]]]
+        (let [data (problem-of #(http/exists? (str a path) no-wait))]
+          (is (= :http-status (:breto/problem data)) path)
+          (is (= status (:status data)) path)))
+      (is (= {"retry-after" "7"} (:headers (problem-of #(http/exists? (str a "/slow") no-wait))))))))
