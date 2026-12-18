@@ -110,3 +110,21 @@
             [k v] (dissoc definition :platforms :description :source)
             s (strings v)]
       (is (not (re-find token s)) (str (fs/file-name file) " " k " " s)))))
+
+(deftest a-definition-whose-source-platforms-or-form-is-no-map-is-refused-naming-it
+  (let [dir (fs/create-temp-dir {:prefix "breto-validate"})]
+    (try
+      (spit (str (fs/path dir "mytool.edn"))
+            (pr-str {:source "owner/mytool" :asset "mytool-{version}.tar.gz" :bins {"mytool" "mytool"}
+                     :platforms {"linux-x86_64" {}}}))
+      (spit (str (fs/path dir "plats.edn"))
+            (pr-str {:source {:github "o/plats"} :asset "plats" :platforms "linux-x86_64"}))
+      (spit (str (fs/path dir "vec.edn")) "[:source {:github \"o/vec\"}]")
+      (let [problems (registry/validate (str dir))]
+        (is (some #(and (str/includes? % "mytool") (str/includes? % ":source")) problems) problems)
+        (is (some #(and (str/includes? % "plats") (str/includes? % ":platforms maps")) problems) problems)
+        (is (some #(and (str/includes? % "vec") (str/includes? % "holds no map")
+                        (not (str/includes? % "not valid EDN")))
+                  problems)
+            problems))
+      (finally (fs/delete-tree dir)))))

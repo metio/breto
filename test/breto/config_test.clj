@@ -83,3 +83,20 @@
          (store-under {"HOME" "/env/home" "XDG_DATA_HOME" "relative/data"} "/passwd/home"))
       "a relative XDG_DATA_HOME is ignored, as the XDG specification asks")
   (is (= "/data/breto/installations" (store-under {"HOME" "/env/home" "XDG_DATA_HOME" "/data"} "/passwd/home"))))
+
+(deftest a-config-key-of-the-wrong-type-is-refused-naming-the-file-and-the-key
+  (let [file (str (fs/create-temp-file {:suffix ".edn"}))]
+    (try
+      (doseq [[k v] [[:packages "ripgrep"] [:packages [:ripgrep]] [:keep "x"] [:keep 0]
+                     [:pins ["rg"]] [:prune "yes"] [:registries "/defs"] [:extra-registries "/defs"]
+                     [:store 7] [:lockfile 1] [:hook-timeout -1] [:python 3.13]]]
+        (spit file (pr-str {k v}))
+        (let [e (try (config/load-config file) nil (catch clojure.lang.ExceptionInfo e e))
+              data (ex-data e)]
+          (is (some? e) (pr-str k v))
+          (is (str/starts-with? (str (ex-message e)) (str file ": " k)) (pr-str k v))
+          (is (= :invalid-config (:breto/problem data)) (pr-str k v))
+          (is (= [file k] [(:file data) (:key data)]) (pr-str k v))))
+      (spit file (pr-str {:packages ["rg" "@lint"] :keep 2 :pins {"rg" "1"} :prune true :lockfile "~/l.edn"}))
+      (is (= ["rg" "@lint"] (:packages (config/load-config file))))
+      (finally (fs/delete file)))))
