@@ -67,6 +67,40 @@
   [[:store] [:bin-dir] [:lockfile] [:cosign] [:env-dir] [:python-dir] [:man-dir]
    [:completion-dirs] [:desktop-dir] [:registries] [:extra-registries]])
 
+(defn- string-or-nil? [v] (or (nil? v) (string? v)))
+
+(def ^:private key-types
+  "The keys of the configuration whose type breto checks on load, each with
+  the test its value must pass and the form the refusal names."
+  [[:packages #(and (sequential? %) (every? string? %)) "a vector of package and group names, strings"]
+   [:pins map? "a map of package names to versions"]
+   [:keep pos-int? "a positive integer"]
+   [:prune boolean? "true or false"]
+   [:require-locked boolean? "true or false"]
+   [:desktop-entries boolean? "true or false"]
+   [:hook-timeout #(and (number? %) (pos? %)) "a positive number of seconds"]
+   [:python string? "a Python version, a string"]
+   [:registries sequential? "a vector of registries"]
+   [:extra-registries sequential? "a vector of registries"]
+   [:store string? "a path, a string"]
+   [:bin-dir string? "a path, a string"]
+   [:env-dir string-or-nil? "a path, a string, or nil"]
+   [:python-dir string-or-nil? "a path, a string, or nil"]
+   [:man-dir string-or-nil? "a path, a string, or nil"]
+   [:lockfile string-or-nil? "a path, a string, or nil"]
+   [:desktop-dir string-or-nil? "a path, a string, or nil"]])
+
+(defn- check-types!
+  "Refuses `config`, read from `path`, when one of `key-types` holds a value
+  of another type, naming the file and the key, since the commands would
+  otherwise fail far from the slip."
+  [path config]
+  (doseq [[k valid? expected] key-types
+          :let [v (get config k)]
+          :when (not (valid? v))]
+    (throw (ex-info (str path ": " k " must be " expected ", not " (pr-str v))
+                    {:breto/problem :invalid-config :file path :key k :value v :expected expected}))))
+
 (defn load-config
   "Reads the EDN config at `path`, which must hold a map, over the defaults. A
   missing file, a link whose target is missing, and a file without a form,
@@ -77,6 +111,7 @@
   (let [config (paths/load-edn-config (str path) (defaults)
                                       {:edn edn-text/options :home-paths home-paths
                                        :empty :defaults :dangling :missing})]
+    (check-types! (str path) config)
     (-> config
         (update :registries #(vec (concat % (:extra-registries config))))
         (dissoc :extra-registries))))

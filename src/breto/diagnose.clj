@@ -489,6 +489,11 @@
    :advice ["Fix the definition; breto info PKG shows it once it loads."
             "The commands that do not name it leave it out. A registry can use a form only a newer breto reads, which breto update breto installs."]})
 
+(defmethod explain :invalid-config [{:keys [file key expected]} _]
+  {:summary (str "The configuration " file " sets " key " to a value of the wrong type.")
+   :facts [(str key " must be " expected ".")]
+   :advice [(str "Fix " key " in " file "; breto reads the configuration before every command.")]})
+
 (defmethod explain :not-installed [{:keys [package version installed]} _]
   {:summary (str package " " version " is not installed.")
    :facts [(str "Installed versions: " (if (seq installed) (str/join ", " installed) "none"))]

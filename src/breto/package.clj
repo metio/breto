@@ -39,7 +39,7 @@
 (def source-kinds #{:github :gitlab :forgejo :gitea :text :json :go :pypi :npm :cargo :ghcup :coursier :texlive})
 
 (defn source-kind [{:keys [source]}]
-  (let [kinds (filter source-kinds (keys source))]
+  (let [kinds (when (map? source) (filter source-kinds (keys source)))]
     (when (= 1 (count kinds))
       (first kinds))))
 
@@ -593,11 +593,14 @@
                   {:breto/problem :invalid-package :package (:name definition) :problems [problem]})))
 
 (defn- check-platforms! [{:keys [history platforms] :as definition}]
+  (when-not (or (nil? (:source definition)) (map? (:source definition)))
+    (invalid! definition (str ":source must be a map with exactly one of " (str/join ", " (sort source-kinds))
+                              ", not " (pr-str (:source definition)))))
+  (when-not (or (nil? platforms) (and (map? platforms) (every? map? (vals platforms))))
+    (invalid! definition ":platforms maps platform names to maps of the keys that differ there"))
   (when-let [bad (seq (remove #(string? (:before %)) (concat history (mapcat :history (vals platforms)))))]
     (invalid! definition (str "every :history entry needs a :before version, not " (pr-str (first bad)))))
   (when (some? platforms)
-    (when-not (and (map? platforms) (every? map? (vals platforms)))
-      (invalid! definition ":platforms maps platform names to maps of the keys that differ there"))
     (when-let [unknown (seq (remove platform/known (keys platforms)))]
       (invalid! definition (str ":platforms names " (str/join ", " (map pr-str unknown))
                                 ", which is none of " (str/join ", " (sort platform/known)))))

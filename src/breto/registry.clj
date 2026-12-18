@@ -15,12 +15,17 @@
             [clojure.string :as str]))
 
 (defn- read-file [[label file-name text]]
-  (let [name (str (fs/strip-ext file-name))]
-    (try (assoc (edn-text/read-text text) :name name ::files [label])
-         (catch RuntimeException e
-           (throw (ex-info (str "invalid package " (pr-str name) ": " label " is not valid EDN: " (ex-message e))
-                           {:breto/problem :invalid-package :package name :files [label]
-                            :problems [(str "not valid EDN: " (ex-message e))]}))))))
+  (let [name (str (fs/strip-ext file-name))
+        form (try (edn-text/read-text text)
+                  (catch RuntimeException e
+                    (throw (ex-info (str "invalid package " (pr-str name) ": " label " is not valid EDN: " (ex-message e))
+                                    {:breto/problem :invalid-package :package name :files [label]
+                                     :problems [(str "not valid EDN: " (ex-message e))]}))))]
+    (when-not (map? form)
+      (throw (ex-info (str "invalid package " (pr-str name) ": " label " holds no map but " (pr-str form))
+                      {:breto/problem :invalid-package :package name :files [label]
+                       :problems [(str "holds no map but " (pr-str form))]})))
+    (assoc form :name name ::files [label])))
 
 (defn- normalize
   "The validated definition for `platform`, or an error naming the files it
@@ -34,7 +39,7 @@
   "Where a definition's releases come from: its :source without the keys that
   only refine the lookup."
   [{:keys [source]}]
-  (not-empty (select-keys source package/source-kinds)))
+  (when (map? source) (not-empty (select-keys source package/source-kinds))))
 
 (defn- layer
   "`pkg` merged over the definition `earlier` of the same name. A definition
