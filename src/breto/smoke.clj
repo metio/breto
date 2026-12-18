@@ -29,10 +29,10 @@
   (let [[program & more] (map #(template/render % values) args)]
     (into [(get targets program program)] more)))
 
-(defn- failed! [pkg version test argv {:keys [exit out err timed-out]} reason]
+(defn- failed! [pkg version test argv {:keys [exit out err timed-out start-error]} reason]
   (throw (ex-info (str (:name pkg) " " version ": " (str/join " " (:args test)) " " reason)
                   {:breto/problem :test-failed :stage :test :package (:name pkg) :version version
-                   :args (:args test) :command argv :exit exit :timed-out timed-out
+                   :args (:args test) :command argv :exit exit :timed-out timed-out :start-error start-error
                    :expect (:expect test) :output (str out err)})))
 
 (defn run-tests
@@ -54,8 +54,13 @@
                                 :env (merge (update-vals (:env test {}) #(template/render % values)) {"PATH" path})
                                 :timeout (:timeout test default-timeout)
                                 :dir (str dir)})
+                          (catch clojure.lang.ExceptionInfo e
+                            (if (= :cannot-start (:breto/problem (ex-data e)))
+                              (let [error (:error (ex-data e))]
+                                (failed! pkg version test argv {:start-error error} (str "could not start: " error)))
+                              (throw e)))
                           (catch java.io.IOException e
-                            (failed! pkg version test argv {} (str "could not start: " (ex-message e)))))
+                            (failed! pkg version test argv {:start-error (ex-message e)} (str "could not start: " (ex-message e)))))
               output (str (:out result) (:err result))
               expect (:expect test)]
           (cond

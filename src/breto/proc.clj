@@ -9,8 +9,9 @@
   Builds run through `run-in` without one, since how long a compiler takes
   depends on the package and the machine, and keep the end of their stderr,
   where a build prints its error. briko.process answers a program that cannot
-  start with exit 127 and :launched? false; here that throws, as callers
-  expect of a program that cannot run. Each function takes the
+  start with exit 127 and :launched? false; here that throws an ex-info
+  with :breto/problem :cannot-start, so a missing program is diagnosed as
+  one wherever it surfaces. Each function takes the
   `briko.process/Runner` that launches the program as :runner, nil for the
   local one, so tests hand in briko.process.fake. An interactive finder runs
   through `pick`, with stderr inherited and no deadline."
@@ -40,19 +41,26 @@
   [env]
   (into {} (map (fn [[k v]] [(str k) (str v)])) env))
 
+(defn cannot-start
+  "The ex-info for `program` that could not start, with the IOException
+  carrying `error` as its cause."
+  [program error]
+  (let [error (str/trim (str error))]
+    (ex-info (str program " could not start: " error)
+             {:breto/problem :cannot-start :program (str program) :error error}
+             (java.io.IOException. error))))
+
 (defn- run!
   "Runs `command` with briko.process and `opts`, :runner among them,
-  throwing an IOException when it cannot start and an ex-info when it
+  throwing `cannot-start` when it cannot start and an ex-info when it
   prints more than `max-out-bytes`."
   [command opts]
   (let [command (mapv str command)
         {:keys [launched? out-truncated?] :as result}
         (bprocess/run command (merge {:max-out-bytes max-out-bytes} opts))]
     (cond
-      ;; An IOException, as babashka.process throws, so every caller that
-      ;; tells a program that cannot start from one that fails still can.
       (not launched?)
-      (throw (java.io.IOException. (str/trim (str (:err result)))))
+      (throw (cannot-start (first command) (:err result)))
 
       out-truncated?
       (throw (ex-info (str (first command) " printed more than " max-out-bytes " bytes")
@@ -99,7 +107,7 @@
                                 :max-out-bytes max-out-bytes :runner runner})]
      (cond
        (not launched?)
-       (throw (java.io.IOException. (str "cannot start " (first command))))
+       (throw (cannot-start (first command) (:err result)))
 
        out-truncated?
        (throw (ex-info (str (first command) " printed more than " max-out-bytes " bytes")

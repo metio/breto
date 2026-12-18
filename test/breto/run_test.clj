@@ -3,6 +3,7 @@
 
 (ns breto.run-test
   (:require [babashka.fs :as fs]
+            [breto.diagnose :as diagnose]
             [breto.run :as run]
             [briko.process.fake :as fake]
             [clojure.string :as str]
@@ -83,7 +84,7 @@
 
 (deftest exec-of-a-program-that-cannot-start-throws
   (let [script (fake/runner [[(constantly true) (fake/not-launched)]])]
-    (is (thrown? java.io.IOException (run/exec! {:command ["/bin/true"] :env {} :dir "/tmp" :runner script})))))
+    (is (= :command-cannot-start (:breto/problem (ex-data (try (run/exec! {:command ["/bin/true"] :env {} :dir "/tmp" :runner script}) nil (catch clojure.lang.ExceptionInfo e e))))))))
 
 (deftest exec-runs-a-real-program-with-the-terminal
   (is (= 4 (run/exec! {:command ["sh" "-c" "exit 4"] :env {} :dir (str (fs/temp-dir))}))))
@@ -117,3 +118,12 @@
       (is (= (str "x" dir "/bin y linux\n") (sh-output "echo \"x{bin}\" y {os}" dir))))
     (testing "braces of the shell and unknown names stay as written"
       (is (= "{nope} z\n" (sh-output "v=z; echo {nope} ${v}" dir))))))
+
+(deftest exec-of-a-command-that-cannot-start-names-the-command-and-its-directory
+  (let [e (try (run/exec! {:command ["true"] :env {"PATH" "/usr/bin:/bin"} :dir "/nonexistent/x" :name "t"})
+               nil
+               (catch clojure.lang.ExceptionInfo e e))]
+    (is (= :command-cannot-start (:breto/problem (ex-data e))))
+    (is (= {:command "t" :dir "/nonexistent/x"} (select-keys (ex-data e) [:command :dir])))
+    (is (not= "breto failed in a way it has no explanation for."
+              (:summary (diagnose/diagnose e {}))))))

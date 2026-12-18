@@ -92,19 +92,31 @@
       (when-let [url (:checksum-url artifact)]
         (listed-hash artifact ((:get-text io) url {})))))
 
+(defn- unstartable
+  "The program an IOException of babashka.process or java.lang.ProcessBuilder
+  says could not start, or nil when it reports something else."
+  [e]
+  (second (re-find #"^Cannot run program \"([^\"]*)\"" (str (ex-message e)))))
+
 (defn with-stage
   "Runs `f`, adding `stage` and `context` to anything it throws. Data from the
-  failure itself wins, so the innermost stage is the one reported."
+  failure itself wins, so the innermost stage is the one reported. Any other
+  IOException is a file operation that failed, except one saying a program
+  could not start."
   [stage context f]
   (try
     (f)
     (catch clojure.lang.ExceptionInfo e
       (throw (ex-info (ex-message e) (merge context {:stage stage} (ex-data e)) e)))
     (catch java.io.IOException e
-      (throw (ex-info (str (or (ex-message e) (.getName (class e))))
+      (throw
+       (if-let [program (unstartable e)]
+         (ex-info (str program " could not start: " (ex-message e))
+                  (merge context {:stage stage :breto/problem :cannot-start :program program :error (ex-message e)})
+                  e) (ex-info (str (or (ex-message e) (.getName (class e))))
                       (merge context {:stage stage :breto/problem :filesystem
                                       :exception (.getName (class e)) :path (ex-message e)})
-                      e)))))
+                      e))))))
 
 (defn- staged
   "Reports `stage` to the progress callback of `io`, if any, then runs `f`
