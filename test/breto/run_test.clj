@@ -98,3 +98,22 @@
     (is (empty? @ran) "nothing runs")
     (is (= 0 (run/run-order! order (assoc opts :args []) exec)) "without arguments it runs its :depends")
     (is (= ["lint"] (map first @ran)))))
+
+(defn- sh-output [script dir]
+  (let [vars (run/template-vars dir (str dir "/bin") (str dir "/homes") "linux-x86_64")
+        p (.start (ProcessBuilder. ^java.util.List (run/invocation "show" {:run script} [] vars)))]
+    (.waitFor p)
+    (slurp (.getInputStream p))))
+
+(deftest a-string-run-reads-template-values-as-text
+  (let [dir "/tmp/a b $(echo X) `echo Y` it's \\ \"q\""]
+    (testing "inside double quotes"
+      (is (= (str dir "\n") (sh-output "echo \"{project}\"" dir))))
+    (testing "inside single quotes"
+      (is (= (str dir "\n") (sh-output "echo '{project}'" dir))))
+    (testing "unquoted, as one word"
+      (is (= (str dir "\n") (sh-output "printf '%s\\n' {project}" dir))))
+    (testing "next to other text and with the other values"
+      (is (= (str "x" dir "/bin y linux\n") (sh-output "echo \"x{bin}\" y {os}" dir))))
+    (testing "braces of the shell and unknown names stay as written"
+      (is (= "{nope} z\n" (sh-output "v=z; echo {nope} ${v}" dir))))))
