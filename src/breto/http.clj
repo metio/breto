@@ -105,19 +105,20 @@
     (swap! not-before assoc (.getHost (java.net.URI. url)) (+ t (rate-wait headers t)))))
 
 (defn- ok!
-  "`response` to a GET of `url` once its wait is noted, or an :http-status
-  problem unless its status is 2xx. The problem names the ::attempts
-  `retrying` made when it made more than one."
-  [url {:keys [status headers body] :as response}]
-  (log/debug "GET" url "->" status)
+  "`response` to a `method` request (GET unless named) for `url` once its
+  wait is noted, or an :http-status problem unless its status is 2xx. The
+  problem names the ::attempts `retrying` made when it made more than one."
+  ([url response] (ok! "GET" url response))
+  ([method url {:keys [status headers body] :as response}]
+  (log/debug method url "->" status)
   (note-wait! url headers)
   (when-not (<= 200 status 299)
-    (throw (ex-info (str "GET " url " returned " status)
+    (throw (ex-info (str method " " url " returned " status)
                     (cond-> {:breto/problem :http-status :url url :status status
                              :headers (select-keys headers kept-headers)}
                       (bytes? body) (assoc :body (body-excerpt body))
                       (< 1 (long (::attempts response 1))) (assoc :attempts (::attempts response))))))
-  response)
+  response))
 
 (def max-attempts
   "How often a request whose failure is likely temporary is sent before
@@ -239,16 +240,20 @@
 
 (defn exists?
   "Whether `url` answers a HEAD request with success, after redirects and
-  after the retries `retrying` makes for a server error. `opts` go to
-  briko.http over the bounds of a lookup: a :transport, or a bound a caller
-  narrows."
+  after the retries `retrying` makes for a server error. Only 404 and 410
+  say the asset is absent; any other failure is the :http-status problem
+  of `ok!`, so its status and rate-limit headers reach the caller. `opts` go
+  to briko.http over the bounds of a lookup: a :transport, or a bound a
+  caller narrows."
   ([url] (exists? url nil))
   ([url opts]
    (let [[opts sleep!] (retry-options opts)
-         {:keys [status headers]} (retrying "HEAD" url sleep! #(lookup :head url {} (merge lookup-options opts)))]
-     (log/debug "HEAD" url "->" status)
-     (note-wait! url headers)
-     (<= 200 status 299))))
+         response (retrying "HEAD" url sleep! #(lookup :head url {} (merge lookup-options opts)))]
+     (if (#{404 410} (:status response))
+       (do (log/debug "HEAD" url "->" (:status response))
+           (note-wait! url (:headers response))
+           false)
+       (do (ok! "HEAD" url response) true)))))
 
 (defn get-text
   "The body of a successful GET of `url` with `headers`, as UTF-8 text,
