@@ -76,3 +76,14 @@
     (is (nil? (:running (runs "env"))))
     (is (= [{:package "registry-x" :status :installed}] (:results (runs "env"))))
     (is (:running (runs "update")) "another command's run is left alone")))
+
+(deftest the-readme-puts-options-of-run-and-exec-before-the-command
+  (let [readme (slurp "README.md")]
+    (doseq [command ["run" "exec"]
+            :let [synopsis (re-find (re-pattern (str "`breto " command " [^`]*`")) readme)]]
+      (is (some? synopsis))
+      (is (re-find #"\[--dir DIR\] \[?COMMAND" synopsis)
+          (str synopsis " places --dir where run and exec hand it to the program"))
+      (is (= {:args [command "tool" "--dir" "x"] :opts {}}
+             (main/parse [command "tool" "--dir" "x"]))
+          "everything after the command name belongs to the program"))))
