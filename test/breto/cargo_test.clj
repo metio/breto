@@ -168,5 +168,6 @@
 (deftest git-versions-order-by-commit-date
   (is (= (str "2026.1.2.030405+" sha) (cargo/git-version sha "2026-01-02T03:04:05Z")))
   (is (thrown? clojure.lang.ExceptionInfo (cargo/git-version "main" "2026-01-02T03:04:05Z")))
+  (is (= :no-release (:breto/problem (ex-data (try (cargo/git-version sha nil) (catch Exception e e))))))
   (is (version/older? (cargo/git-version sha "2026-01-02T23:59:59Z")
                       (cargo/git-version (apply str (repeat 40 "0")) "2026-01-10T00:00:00Z"))))

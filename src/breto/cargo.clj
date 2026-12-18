@@ -36,7 +36,7 @@
   "The version of the build of commit `sha`, committed at the ISO 8601 UTC
   time `date`, such as 2026.10.27.142816+<sha>."
   [sha date]
-  (let [[_ y m d time] (re-matches #"(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})Z" date)]
+  (let [[_ y m d time] (re-matches #"(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})Z" (str date))]
     (when-not (and y (re-matches #"[0-9a-f]{40}" (str sha)))
       (throw (ex-info (str "no commit and UTC date in " (pr-str {:sha sha :date date}))
                       {:breto/problem :no-release :sha sha :date date})))
