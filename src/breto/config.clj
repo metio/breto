@@ -84,9 +84,9 @@
    [:extra-registries sequential? "a vector of registries"]
    [:store string? "a path, a string"]
    [:bin-dir string? "a path, a string"]
-   [:env-dir string? "a path, a string"]
-   [:python-dir string? "a path, a string"]
-   [:man-dir string? "a path, a string"]
+   [:env-dir string-or-nil? "a path, a string, or nil"]
+   [:python-dir string-or-nil? "a path, a string, or nil"]
+   [:man-dir string-or-nil? "a path, a string, or nil"]
    [:lockfile string-or-nil? "a path, a string, or nil"]
    [:desktop-dir string-or-nil? "a path, a string, or nil"]])
 
