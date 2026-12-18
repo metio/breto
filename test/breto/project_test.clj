@@ -118,7 +118,7 @@
 (deftest commands-render-their-placeholders-and-take-arguments
   (let [vars (run/template-vars "/p" "/p/bin" "/h" "linux-x86_64")]
     (is (= ["lint" "/p/src" "--fix"] (run/invocation "l" {:run ["lint" "{project}/src"]} ["--fix"] vars)))
-    (is (= ["sh" "-c" "echo ${HOME} {nope} linux" "l" "a"]
+    (is (= ["sh" "-c" "echo ${HOME} {nope} 'linux'" "l" "a"]
            (run/invocation "l" {:run "echo ${HOME} {nope} {os}"} ["a"] vars)))))
 
 (deftest exec-finds-the-program-on-the-path-it-is-given
@@ -460,7 +460,7 @@
     (is (str/includes? (slurp (str (fs/path (bin-dir-of) "check"))) "breto run"))
     (let [{:keys [code err]} (breto! io ["run" "--dir" (path "app") "check" "x"] runs)]
       (is (= 0 code) err)
-      (is (str/includes? (str/join " " (:command (last @runs))) (str (fs/path (bin-dir-of) "tools.jar")))))))
+      (is (str/includes? (str/join " " (:command (last @runs))) (str "'" (bin-dir-of) "'/tools.jar"))))))
 
 (deftest a-project-command-wins-over-the-command-of-a-package
   (let [io (jar-world)
