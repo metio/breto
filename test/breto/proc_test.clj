@@ -34,9 +34,9 @@
   (is (= {:exit 0 :out "eof\n" :err ""}
          (proc/run-bounded {:command ["sh" "-c" "cat >/dev/null; echo eof"] :env {} :timeout 10}))))
 
-(deftest a-program-that-cannot-start-throws-an-io-exception
-  (is (thrown? java.io.IOException (proc/run-bounded {:command ["/nonexistent/breto-hook"] :env {} :timeout 10})))
-  (is (thrown? java.io.IOException (proc/run-command ["/nonexistent/breto-tool"]))))
+(deftest a-program-that-cannot-start-throws-cannot-start
+  (is (= :cannot-start (:breto/problem (ex-data (try (proc/run-bounded {:command ["/nonexistent/breto-hook"] :env {} :timeout 10}) nil (catch clojure.lang.ExceptionInfo e e))))))
+  (is (= :cannot-start (:breto/problem (ex-data (try (proc/run-command ["/nonexistent/breto-tool"]) nil (catch clojure.lang.ExceptionInfo e e)))))))
 
 (deftest output-past-the-bound-is-refused
   (let [e (try (proc/run-bounded {:command ["sh" "-c" (str "head -c " (inc proc/max-out-bytes) " /dev/zero")]
@@ -65,8 +65,8 @@
     (is (= 0 exit))
     (is (= 2097152 (count out)))))
 
-(deftest a-build-that-cannot-start-throws-an-io-exception
-  (is (thrown? java.io.IOException (proc/run-in {:command ["/nonexistent/breto-build"] :env {} :dir (s/path)}))))
+(deftest a-build-that-cannot-start-throws-cannot-start
+  (is (= :cannot-start (:breto/problem (ex-data (try (proc/run-in {:command ["/nonexistent/breto-build"] :env {} :dir (s/path)}) nil (catch clojure.lang.ExceptionInfo e e)))))))
 
 (deftest a-variable-both-added-and-unset-is-unset
   (let [{:keys [out]} (proc/run-in {:command ["sh" "-c" "echo \"${BRETO_BOTH-none}\""] :env {"BRETO_BOTH" "x"}
@@ -94,7 +94,7 @@
                                                     (catch clojure.lang.ExceptionInfo e e))))))
     (is (= {:exit nil :out "" :err "" :timed-out true}
            (proc/run-bounded {:command ["slow"] :env {} :timeout 1 :runner runner})))
-    (is (thrown? java.io.IOException (proc/run-bounded {:command ["gone"] :env {} :timeout 1 :runner runner})))
+    (is (= :cannot-start (:breto/problem (ex-data (try (proc/run-bounded {:command ["gone"] :env {} :timeout 1 :runner runner}) nil (catch clojure.lang.ExceptionInfo e e))))))
     (is (= :output-too-large (:breto/problem (ex-data (try (proc/run-in {:command ["chatty"] :env {} :runner runner}) nil
                                                            (catch clojure.lang.ExceptionInfo e e))))))
     (is (= [[:run ["cosign" "version"] (* 1000 proc/command-timeout)]
@@ -147,5 +147,5 @@
       (is (true? (:inherit-err? opts)))
       (is (= "a\n" (:in opts))))))
 
-(deftest a-finder-that-cannot-start-throws-an-io-exception
-  (is (thrown? java.io.IOException (proc/pick ["/nonexistent/breto-finder"] "a\n"))))
+(deftest a-finder-that-cannot-start-throws-cannot-start
+  (is (= :cannot-start (:breto/problem (ex-data (try (proc/pick ["/nonexistent/breto-finder"] "a\n") nil (catch clojure.lang.ExceptionInfo e e)))))))

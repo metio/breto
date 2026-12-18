@@ -727,10 +727,11 @@
    :advice [(str "breto install " package "@VERSION installs an older release, which then becomes active.")
             "breto gc keeps only :keep versions; raise :keep to keep more to roll back to."]})
 
-(defmethod explain :test-failed [{:keys [package version args command exit timed-out expect output]} _]
+(defmethod explain :test-failed [{:keys [package version args command exit timed-out start-error expect output]} _]
   {:summary (str "A test in the definition of " package " failed against version " version ".")
    :facts (cond-> [(str "It ran " (str/join " " command)
-                        (cond timed-out ", which was stopped at its timeout"
+                        (cond start-error (str ", which could not start: " start-error)
+                              timed-out ", which was stopped at its timeout"
                               (and exit (not= 0 exit)) (str ", which exited with " exit)
                               expect (str ", which did not print " (pr-str expect))
                               :else ""))]
@@ -836,6 +837,17 @@
    :facts []
    :advice ["A slow network or a hung program stops it; run the command again."
             "Rerun with --debug to see what it was doing."]})
+
+(defmethod explain :cannot-start [{:keys [program error]} _]
+  {:summary (str program " could not start.")
+   :facts (cond-> [] error (conj error))
+   :advice [(str "Check that " program " is installed and on PATH; breto install puts a package's programs on PATH.")]})
+
+(defmethod explain :command-cannot-start [{:keys [command dir program error]} _]
+  {:summary (str "The command " command " could not start.")
+   :facts (cond-> [(str "It runs " program " in " dir ".")] error (conj error))
+   :advice [(str "Check that " program " is on PATH or in the project, and executable.")
+            (str "Check that :dir of " command " in the project file names a directory that exists.")]})
 
 (defmethod explain :output-too-large [{:keys [program limit]} _]
   {:summary (str program " printed more output than breto reads.")

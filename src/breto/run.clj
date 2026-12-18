@@ -182,8 +182,9 @@
   stdout and stderr and without a deadline. It is not stopped when breto's
   JVM shuts down: a Ctrl-C reaches it from the terminal, and it decides
   itself how to end, as a server shutting down gracefully does. A program
-  that cannot start throws an IOException. `runner` launches it, nil for
-  the local one, so tests hand in briko.process.fake."
+  that cannot start throws an ex-info with :breto/problem
+  :command-cannot-start. `runner` launches it, nil for the local one, so
+  tests hand in briko.process.fake."
   [{:keys [command env dir name limits runner]}]
   (let [command (on-path command (get env "PATH"))
         unit (when limits (scope-name name))
@@ -195,7 +196,11 @@
                                                     :stop-on-exit? false
                                                     :runner runner})
         _ (when-not launched?
-            (throw (java.io.IOException. (str/trim (str err)))))
+            (let [error (str/trim (str err))]
+              (throw (ex-info (str "the command " name " could not start: " error)
+                              {:breto/problem :command-cannot-start :command name :dir (str dir)
+                               :program (str (first command)) :error error}
+                              (java.io.IOException. error)))))
         code exit]
     (when (and limits (= "oom-kill" (scope-result unit)))
       (binding [*out* *err*] (println (oom-message name limits))))

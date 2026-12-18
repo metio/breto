@@ -84,7 +84,7 @@
 
 (deftest exec-of-a-program-that-cannot-start-throws
   (let [script (fake/runner [[(constantly true) (fake/not-launched)]])]
-    (is (thrown? java.io.IOException (run/exec! {:command ["/bin/true"] :env {} :dir "/tmp" :runner script})))))
+    (is (= :command-cannot-start (:breto/problem (ex-data (try (run/exec! {:command ["/bin/true"] :env {} :dir "/tmp" :runner script}) nil (catch clojure.lang.ExceptionInfo e e))))))))
 
 (deftest exec-runs-a-real-program-with-the-terminal
   (is (= 4 (run/exec! {:command ["sh" "-c" "exit 4"] :env {} :dir (str (fs/temp-dir))}))))
