@@ -7,8 +7,9 @@
   string runs through sh -c. Both are templates of {project}, {bin},
   {install-dirs}, {platform}, {os} and {arch}, with {homes} as the deprecated
   name of {install-dirs}; any other braces, such as a shell's ${var}, are
-  left alone. A command with :limits runs in a systemd scope of its own that
-  caps its CPU, memory and IO."
+  left alone. A string quotes each value for sh where it stands. A command
+  with :limits runs in a systemd scope of its own that caps its CPU, memory
+  and IO."
   (:require [babashka.fs :as fs]
             [breto.platform :as platform]
             [breto.secrets :as secrets]
@@ -36,12 +37,59 @@
                       (secrets/map-strings (fn [s] (render s vars)) %)
                       (render % vars))))
 
+(defn- quote-for
+  "`value` written so that sh reads it as text where the script stands in
+  `state`: backslash-escaped inside double quotes, as a single-quoted word
+  between a closing and a reopening ' inside single quotes, and as one
+  single-quoted word outside quotes."
+  [state value]
+  (case state
+    :double (str/replace value #"[\\$`\"]" "\\\\$0")
+    :single (str "'" (shell/quote-sh value) "'")
+    (shell/quote-sh value)))
+
+(defn render-sh
+  "`script` with each {name} of `vars` replaced by its value quoted for sh
+  where it stands, so a value holding spaces, quotes, $(...) or a backquote
+  stays text and one word. The scan follows single quotes, double quotes
+  and backslashes; inside $(...) or backquotes a value is quoted as where
+  the substitution starts."
+  [^String script vars]
+  (let [n (count script)
+        sb (StringBuilder.)]
+    (loop [i 0 state :none]
+      (if (>= i n)
+        (str sb)
+        (let [c (.charAt script i)
+              [whole k] (when (= c \{) (re-find #"^\{([a-z-]+)\}" (subs script i)))
+              value (when k (get vars k))]
+          (cond
+            value
+            (do (.append sb ^String (quote-for state value))
+                (recur (+ i (count whole)) state))
+
+            (and (= c \\) (not= state :single) (< (inc i) n))
+            (do (.append sb c)
+                (.append sb (.charAt script (inc i)))
+                (recur (+ i 2) state))
+
+            :else
+            (do (.append sb c)
+                (recur (inc i)
+                       (case [state c]
+                         [:none \'] :single
+                         [:none \"] :double
+                         [:single \'] :none
+                         [:double \"] :none
+                         state)))))))))
+
 (defn invocation
   "The program and arguments running `command` named `name` with `args`
-  after it: appended to a vector :run, and as \"$@\" of a string one."
+  after it: appended to a vector :run, and as \"$@\" of a string one, whose
+  template values are quoted for sh."
   [name {:keys [run]} args vars]
   (if (string? run)
-    (into ["sh" "-c" (render run vars) name] args)
+    (into ["sh" "-c" (render-sh run vars) name] args)
     (into (mapv #(render % vars) run) args)))
 
 (defn- on-path
