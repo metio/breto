@@ -320,7 +320,7 @@
        :advice ["Rerun with --debug to see every request breto makes."]})))
 
 (defmethod explain :invalid-json [{:keys [url exception line column]} _]
-  {:summary "The document is not JSON breto accepts."
+  {:summary (if (= "yaml" exception) "The document is not YAML breto accepts." "The document is not JSON breto accepts.")
    :facts [(str (or url "The document") " was refused: " exception
                 (when line (str " at line " line ", column " column)))]
    :advice ["Open the URL to see what the server returns; it may answer with an error page or a format the definition does not expect."]})
@@ -787,6 +787,48 @@
    :facts []
    :advice ["Another program may have changed that directory meanwhile; run the command again."
             (str "If it fails again, check that " env " and the directories above it are yours and writable, and rerun with --debug.")]})
+
+
+(defn- output-tail
+  "The last 400 characters of `output`, as a fact, or nil when it is blank."
+  [output]
+  (when-not (str/blank? output)
+    (str "Its output ends with: " (let [o (str/trim output)] (subs o (max 0 (- (count o) 400)))))))
+
+(def ^:private build-tools
+  "The program each build problem names, and what it builds from."
+  {:go-failed "go" :cargo-failed "cargo" :npm-failed "npm" :uv-failed "uv"
+   :ghcup-failed "ghcup" :coursier-failed "coursier"})
+
+(doseq [[problem program] build-tools]
+  (defmethod explain problem [{:keys [package command output]} _]
+    {:summary (str program " failed to build " (or package "the package") " from its source.")
+     :facts (cond-> []
+              (seq command) (conj (str "It ran " (str/join " " command) "."))
+              (output-tail output) (conj (output-tail output)))
+     :advice ["Rerun with --debug for the whole output."
+              "If this release does not build, list its version under :skip or install a version that does."]}))
+
+(defmethod explain :modules-moved [{:keys [package problems]} _]
+  {:summary (str "The go modules of " (or package "the package") " do not match what the release pins.")
+   :facts (mapv str problems)
+   :advice ["A release whose go.mod or go.sum disagrees with its modules does not build reproducibly; list its version under :skip or install another one."]})
+
+(defmethod explain :asset-name [{:keys [package asset]} _]
+  {:summary (str "The asset name breto built for " package ", " (pr-str asset) ", is no file name.")
+   :facts ["An asset name is one file name: not blank, without / or \\, and neither . nor .."]
+   :advice ["Check the :asset pattern and the :vars it uses; a :vars value read from an upstream document may hold a path or be empty."]})
+
+(defmethod explain :timed-out [{:keys [program timeout]} _]
+  {:summary (str program " ran longer than " timeout " seconds and was stopped.")
+   :facts []
+   :advice ["A slow network or a hung program stops it; run the command again."
+            "Rerun with --debug to see what it was doing."]})
+
+(defmethod explain :output-too-large [{:keys [program limit]} _]
+  {:summary (str program " printed more output than breto reads.")
+   :facts (cond-> [] limit (conj (str "breto reads at most " limit " bytes of a program's output.")))
+   :advice ["Rerun with --debug to see which command it was."]})
 
 (defmethod explain :default [_ _]
   {:summary "breto failed in a way it has no explanation for."

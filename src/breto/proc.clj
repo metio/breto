@@ -56,7 +56,7 @@
 
       out-truncated?
       (throw (ex-info (str (first command) " printed more than " max-out-bytes " bytes")
-                      {:breto/problem :output-too-large :program (first command)}))
+                      {:breto/problem :output-too-large :program (first command) :limit max-out-bytes}))
 
       :else result)))
 
@@ -103,7 +103,7 @@
 
        out-truncated?
        (throw (ex-info (str (first command) " printed more than " max-out-bytes " bytes")
-                       {:breto/problem :output-too-large :program (first command)}))
+                       {:breto/problem :output-too-large :program (first command) :limit max-out-bytes}))
 
        :else (select-keys result [:exit :out])))))
 

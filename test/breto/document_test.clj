@@ -9,6 +9,7 @@
             [breto.package :as package]
             [breto.source :as source]
             [breto.support :as s]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 
 (deftest documents-are-yaml-when-their-name-says-so
@@ -89,3 +90,10 @@
   (let [url "https://api.github.com/repos/o/r/releases/tags/v1"
         io (s/fake-io {} {url "{\"assets\":[{\"name\":\"a\",\"digest\":\"sha256:ab\"}]}"} (atom []))]
     (is (= "ab" (github/asset-digest (github/release io "o/r" "v1") "a")))))
+
+(deftest invalid-yaml-is-an-invalid-document-naming-its-url
+  (doseq [text ["a: [1, 2" "<html>\n<p>Error: rate: limited</p>"]]
+    (let [e (try (document/parse "https://x/m.yaml" text) (catch Exception e e))]
+      (is (= :invalid-json (:breto/problem (ex-data e))))
+      (is (= "https://x/m.yaml" (:url (ex-data e))))
+      (is (str/starts-with? (ex-message e) "https://x/m.yaml: ")))))

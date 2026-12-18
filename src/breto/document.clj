@@ -44,10 +44,16 @@
 (defn parse
   "The document `text` fetched from `url`: YAML when its name says so, else
   JSON, where a document of several values, one per line as in JSON Lines,
-  is the list of them."
+  is the list of them. Text that is not YAML or JSON breto accepts is an
+  :invalid-json problem naming `url`."
   [url text]
   (if (yaml-url? url)
-    (yaml/parse-string text :keywords false :max-aliases-for-collections max-aliases)
+    (try
+      (yaml/parse-string text :keywords false :max-aliases-for-collections max-aliases)
+      (catch org.yaml.snakeyaml.error.YAMLException e
+        (throw (ex-info (str url ": " (ex-message e))
+                        {:breto/problem :invalid-json :url url :exception "yaml"}
+                        e))))
     (let [values (read-json url text {:one-value? false})]
       (if (= 1 (count values)) (first values) values))))
 

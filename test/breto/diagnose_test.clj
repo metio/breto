@@ -263,3 +263,19 @@
     (let [{:keys [summary advice]} (diagnose/diagnose (ex-info "x" {:breto/problem problem :package "alpha"}) {})]
       (is (str/includes? summary "alpha"))
       (is (some #(str/includes? % (str "breto install " provider)) advice)))))
+
+(deftest every-problem-breto-throws-has-an-explanation
+  (let [thrown (->> (file-seq (java.io.File. "src"))
+                    (filter #(str/ends-with? (str %) ".clj"))
+                    (mapcat #(re-seq #":breto/problem :([a-z0-9-]+)" (slurp %)))
+                    (map (comp keyword second))
+                    (remove #{:hook})
+                    set)]
+    (is (seq thrown))
+    (doseq [p thrown]
+      (is (contains? (methods diagnose/explain) p) (str p " has no explanation")))))
+
+(deftest a-failed-build-names-its-tool-and-the-end-of-its-output
+  (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :cargo-failed :package "foo" :command ["cargo" "install"] :output "error: linker failed"}) {})]
+    (is (str/includes? (:summary d) "cargo failed to build foo"))
+    (is (some #(str/includes? % "error: linker failed") (:facts d)))))
