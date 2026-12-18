@@ -54,8 +54,15 @@
   (apply str (map #(format "%02x" (bit-and % 0xff))
                   (.digest (java.security.MessageDigest/getInstance "SHA-512") (.getBytes ^String text "UTF-8")))))
 
-(defn- tlpdb-text []
-  (str/join "\n" (for [[name depends container?] tlpdb-packages]
+(def ^:private release-config
+  "The depends of 00texlive.config in a frozen tlnet-final of 2025."
+  ["frozen/1" "minrelease/2016" "release/2025"])
+
+(defn- tlpdb-text
+  ([] (tlpdb-text release-config))
+  ([config]
+   (str/join "\n" (for [[name depends container?] tlpdb-packages
+                         :let [depends (if (= name "00texlive.config") config depends)]]
                    (str "name " name "\n"
                         "category Package\n"
                         "revision 1\n"
@@ -66,7 +73,7 @@
                                "containerchecksum " (str/upper-case (sha512 (container-text name))) "\n"
                                "doccontainerchecksum " (apply str (repeat 128 "0")) "\n"))
                         "runfiles size=1\n"
-                        " texmf-dist/tex/" name "/" name ".sty\n"))))
+                        " texmf-dist/tex/" name "/" name ".sty\n")))))
 
 (defn- fake-install-tl
   "An install-tl that records how it was run, checks the local repository
@@ -123,13 +130,14 @@
 (defn- world
   "The fake mirror as {:files :texts}, with `changes` applied: :sums-for
   replaces the bytes a checksum file is served with after signing, :signer
-  signs with another key, :tlpdb and :container serve other bytes."
-  [& {:keys [signer sums-for tlpdb container drop-files]}]
+  signs with another key, :tlpdb and :container serve other bytes, :config
+  gives 00texlive.config of a database that is signed as served."
+  [& {:keys [signer sums-for tlpdb container drop-files config] :or {config release-config}}]
   (let [{:keys [sub]} (or signer @the-key)
-        tlpdb-file (s/file! "texlive.tlpdb" (or tlpdb (tlpdb-text)))
+        tlpdb-file (s/file! "texlive.tlpdb" (or tlpdb (tlpdb-text config)))
         installer (installer-tarball)
         signed {"install-tl-unx.tar.gz" (str (checksum/digest "SHA-512" installer) "  install-tl-unx.tar.gz\n")
-                "texlive.tlpdb" (str (checksum/digest "SHA-512" (s/file! "signed.tlpdb" (tlpdb-text))) "  texlive.tlpdb\n")}
+                "texlive.tlpdb" (str (checksum/digest "SHA-512" (s/file! "signed.tlpdb" (tlpdb-text config))) "  texlive.tlpdb\n")}
         sums (into {} (for [[name text] signed]
                         [name {:sums (s/file! (str name ".sha512") (get sums-for name text))
                                :asc (s/file! (str name ".sha512.asc")
@@ -239,6 +247,16 @@
   (let [{:keys [out requests]} (refused (world :tlpdb (str (tlpdb-text) "\nname planted\ncontainerchecksum 00\n")))]
     (is (str/includes? out "checksum mismatch for texlive.tlpdb"))
     (is (not-any? #(str/includes? % "/archive/") requests))))
+
+(deftest a-signed-database-of-another-year-is-refused
+  (let [{:keys [out requests]} (refused (world :config ["frozen/1" "release/2023"]))]
+    (is (str/includes? out "release/2023"))
+    (is (str/includes? out "2025"))
+    (is (not-any? #(str/includes? % "/archive/") requests))))
+
+(deftest a-signed-database-that-is-not-frozen-is-refused
+  (let [{:keys [out]} (refused (world :config ["release/2025"]))]
+    (is (str/includes? out "not frozen"))))
 
 (deftest a-container-that-differs-from-the-database-is-refused
   (let [{:keys [out]} (refused (world :container "latex"))]
