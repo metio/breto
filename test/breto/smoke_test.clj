@@ -90,3 +90,9 @@
     (is (= 0 code))
     (is (str/includes? out "[OK] alpha 1.0.0 passed its test"))
     (is (not (str/includes? out "beta")))))
+
+(deftest a-program-that-cannot-start-is-not-explained-as-having-run
+  (let [{:keys [out]} (breto-test [{:args ["alpha"] :expect "alpha {version}"}]
+                                  (fn [_] (throw (java.io.IOException. "Cannot run program \"alpha\": No such file"))))]
+    (is (str/includes? out "which could not start"))
+    (is (not (str/includes? out "did not print")))))

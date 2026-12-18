@@ -7,7 +7,9 @@
             [breto.sealed :as sealed]
             [babashka.process :as process]
             [breto.checksum :as checksum]
+            [breto.diagnose :as diagnose]
             [breto.install :as install]
+            [breto.proc :as proc]
             [breto.package :as package]
             [breto.store :as store]
             [cheshire.core :as json]
@@ -559,3 +561,14 @@
     (is (= :asset-name (try (install/install! cfg io pkg {}) nil
                             (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e))))))
     (is (nil? @written) "nothing is downloaded")))
+
+(deftest a-program-that-cannot-start-is-diagnosed-as-missing-not-as-a-filesystem-problem
+  (doseq [f [#(throw (java.io.IOException. "Cannot run program \"tar\": error=2, No such file or directory"))
+             #(proc/run-command ["/nonexistent/tar"])]]
+    (let [e (try (install/with-stage :unpack {:package "jq"} f) nil
+                 (catch clojure.lang.ExceptionInfo e e))
+          {:keys [summary advice]} (diagnose/diagnose e {})]
+      (is (= :cannot-start (:breto/problem (ex-data e))))
+      (is (str/ends-with? (:program (ex-data e)) "tar"))
+      (is (str/includes? summary "could not start"))
+      (is (not-any? #(str/includes? % "free space") advice)))))
