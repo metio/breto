@@ -755,6 +755,13 @@
    :advice ["install-tl needs tar on PATH, and on Linux the C library its binaries were built for."
             "Rerun with --debug for the whole output; the installer's log is install-tl.log in the work directory."]})
 
+(defmethod explain :texlive-release [{:keys [package year releases frozen?]} _]
+  {:summary (str "The mirror served a signed TeX Live package database for " package " that is not the frozen database of " year ".")
+   :facts [(str "Its 00texlive.config names " (if (seq releases) (str/join ", " (map #(str "release/" %) releases)) "no release")
+                (if frozen? " and frozen/1." " and not frozen/1."))]
+   :advice ["TeX Live signs every year's database with one key, so the mirror served another year's database or a mid-year snapshot."
+            "Use a mirror that keeps systems/texlive/YEAR/tlnet-final of the year, or report the mirror."]})
+
 (defmethod explain :texlive-selection [{:keys [package missing invalid]} _]
   {:summary (str "The scheme or collections the definition of " package " selects do not match TeX Live's package database.")
    :facts (cond-> []

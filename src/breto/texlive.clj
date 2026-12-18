@@ -111,6 +111,25 @@
             "containerchecksum" (recur more current (assoc-in db [current :checksum] (str/lower-case v)))
             (recur more current db)))))))
 
+(defn check-release!
+  "Refuses a package database that is not the frozen database of `year`.
+  TeX Live signs the checksum of every year's database and of each daily
+  snapshot with one key, and the signed file does not name the year, so
+  only the database's own 00texlive.config tells a mirror's substitute
+  from the release asked for."
+  [db year context]
+  (let [depends (set (:depends (db "00texlive.config")))
+        releases (sort (keep #(second (re-matches #"release/(.*)" %)) depends))]
+    (when-not (and (= [(str year)] releases) (depends "frozen/1"))
+      (throw (ex-info (cond
+                        (not= [(str year)] releases)
+                        (str "the signed TeX Live package database is "
+                             (if (seq releases) (str "of release/" (str/join ", release/" releases)) "of no release")
+                             ", not of " year)
+                        :else (str "the signed TeX Live package database of " year " is not frozen"))
+                      (assoc context :breto/problem :texlive-release :year (str year)
+                             :releases (vec releases) :frozen? (boolean (depends "frozen/1"))))))))
+
 (defn- valid-name? [name]
   (boolean (re-matches #"[A-Za-z0-9][A-Za-z0-9._+-]*" name)))
 
@@ -166,6 +185,7 @@
     ((:download! io) (str repo "/tlpkg/texlive.tlpdb") tlpdb)
     (checksum/verify! tlpdb "texlive.tlpdb" (hashes "texlive.tlpdb"))
     (let [db (read-tlpdb tlpdb)
+          _ (check-release! db (:texlive source) context)
           scheme (:scheme source default-scheme)
           names (selection db scheme (:collections source []) arch)]
       (when-let [bad (seq (remove valid-name? names))]
