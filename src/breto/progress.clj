@@ -78,6 +78,16 @@
     (str "[FAIL] " package (when stage (str " (" (name stage) ")")) (when summary (str ": " summary))
          " The report at the end says what to do.")))
 
+(defn warning
+  "Writes `message` to `w` as a [WARN] line. On a terminal it clears the
+  status line a terminal reporter may have left on the same stream first, so
+  the warning starts its own line instead of trailing the bar; the next event
+  redraws the bar below it. `opts` may name the `briko.terminal/Terminal` as
+  :terminal."
+  [^java.io.Writer w opts message]
+  (.write w (str (when (terminal/terminal? :stderr opts) "\r\u001b[K") "[WARN] " message "\n"))
+  (.flush w))
+
 (defn terminal-reporter
   "Redraws one status line on `w` for every event, at most ten times a second
   for download progress, and clears it when the batch ends. A failed package
