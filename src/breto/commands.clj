@@ -1097,6 +1097,14 @@
     {:versions (merge-with into (env/used-versions config) declared)
      :problems (into (vec problems) (keep :problem loaded))}))
 
+(defn- signature-tools
+  "The packages breto keeps installed beside the configured ones: cosign,
+  which `install-registries` installs on a host without one to check the
+  signed checksums of the published registries, so that sync and gc do not
+  remove what the next run installs again."
+  [{:keys [published]}]
+  (if (seq published) #{"cosign"} #{}))
+
 (defn- warn-incomplete [problems action]
   (doseq [problem problems]
     (println (str "[WARN] " problem)))
@@ -1121,7 +1129,8 @@
                 (println (str "[WARN] " problem)))
               (println "[WARN] not every project could be read, so gc may remove versions only those projects pin")))
         prune (when (and (:prune config) (empty? args) (empty? problems))
-                (remove used (store/prune-candidates (store/installed-packages config) (:packages config))))
+                (remove (some-fn used (signature-tools ctx))
+                        (store/prune-candidates (store/installed-packages config) (:packages config))))
         _ (when (empty? args)
             (doseq [{:keys [dir project] :as e} (env/environments config)
                     :let [reason (cond (env/stale? e)
@@ -1176,7 +1185,7 @@
         {used :versions problems :problems} (project-usage ctx)
         _ (warn-incomplete problems "sync uninstalls")
         extra (when (empty? problems)
-                (remove (into (set (keys entries)) (keys used))
+                (remove (-> (set (keys entries)) (into (keys used)) (into (signature-tools ctx)))
                         (store/installed-packages config)))]
     (if (:dry-run opts)
       (do (doseq [[name {:keys [version]}] entries
