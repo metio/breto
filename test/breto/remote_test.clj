@@ -437,3 +437,29 @@
   (let [{:keys [code out]} (refusing-breto! {} ["test" "tool"])]
     (is (= 1 code) out)
     (is (some #(= ["registry-acme-toolchains" :failed] %) (saved-statuses "test")))))
+
+(deftest sync-and-prune-keep-the-cosign-installed-for-a-published-registry
+  (let [defs (s/path "defs")
+        cosign-base "https://github.com/acme/cosign/releases/download/v3.0.0/"
+        binary (s/file! "cosign" "#!/bin/sh\n")
+        {:keys [files texts]} (world)
+        lockfile (str (s/path "breto.lock"))
+        _ (fs/create-dirs defs)
+        _ (spit (str (fs/path defs "cosign.edn"))
+                (pr-str (s/everywhere {:source {:github "acme/cosign"} :asset "cosign" :bins {"cosign" "cosign"}})))
+        config {:registries [(str defs) entry] :packages ["@lint"] :lockfile lockfile :prune true}
+        run! (fn [args]
+               (s/breto! config args
+                         {:io (assoc (s/fake-io (assoc files (str cosign-base "cosign") binary)
+                                                (assoc texts
+                                                       "https://github.com/acme/cosign/releases/latest" "{\"tag_name\":\"v3.0.0\"}"
+                                                       "https://api.github.com/repos/acme/cosign/releases/tags/v3.0.0"
+                                                       (json/generate-string {:tag_name "v3.0.0" :assets [{:name "cosign" :digest (str "sha256:" (s/sha256 binary))}]}))
+                                                (atom []))
+                                     :run (fn [_] {:exit 0 :out "" :err "Verified OK"})
+                                     :which (constantly nil))}))]
+    (doseq [args [["update"] ["gc"] ["sync"] ["gc"]]
+            :let [{:keys [code out]} (run! args)]]
+      (is (= 0 code) (str args out))
+      (is (not (str/includes? out "cosign removed")) (str args out))
+      (is (= "3.0.0" (store/current-version {:store (s/path "store")} "cosign")) (str args)))))
