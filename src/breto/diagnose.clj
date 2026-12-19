@@ -19,6 +19,18 @@
      :published (fn [repo tag] (:published_at (release repo tag)))
      :now #(Instant/now)}))
 
+(defn- repo-lookup
+  "What the :repo probe learned about `repo`: its API representation,
+  {:missing true} when GitHub answered 404 for it, or nil when the lookup
+  failed in any other way, which says nothing about the repository."
+  [probes repo]
+  (when-let [f (:repo probes)]
+    (try (f repo)
+         (catch Exception e
+           (let [data (ex-data e)]
+             (when (and (= :http-status (:breto/problem data)) (= 404 (:status data)))
+               {:missing true}))))))
+
 (defn- probe [probes k & args]
   (when-let [f (get probes k)]
     (try (apply f args) (catch Exception _ nil))))
@@ -226,9 +238,15 @@
                 "If it persists for days, check the project's status page or issue tracker."]}
 
       (and (= :resolve stage) repo (#{404 406} status))
-      (let [info (probe probes :repo repo)]
+      (let [info (repo-lookup probes repo)]
         (cond
           (nil? info)
+          {:summary (str "GitHub answered " status " for the latest release of " repo ", and breto could not look up the repository to say why.")
+           :facts [(str "GET " url " returned " status)]
+           :advice ["Run the command again; the lookup may have hit a rate limit or a network error."
+                    "Rerun with --debug to see every request breto makes."]}
+
+          (:missing info)
           {:summary (str "The repository " repo " does not exist on GitHub or is private.")
            :facts [(str "GET " url " returned " status)]
            :advice ["Check whether the project moved to another owner or another host such as GitLab."

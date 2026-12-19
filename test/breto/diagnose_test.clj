@@ -55,8 +55,19 @@
 (deftest a-vanished-repository-is-detected
   (is (str/includes? (:summary (diagnose/diagnose (ex-info "x" {:breto/problem :http-status :status 404 :stage :resolve
                                                                :url "u" :source {:github "gone/away"}})
-                                                  {:repo (fn [_] (throw (ex-info "404" {})))}))
+                                                  {:repo (fn [_] (throw (ex-info "404" {:breto/problem :http-status :status 404})))}))
                      "does not exist")))
+
+(deftest a-failed-repository-lookup-does-not-claim-the-repository-is-gone
+  (doseq [failure [(ex-info "403" {:breto/problem :http-status :status 403 :headers {"x-ratelimit-remaining" "0"}})
+                   (ex-info "network" {:breto/problem :network :exception "connect"})
+                   (ex-info "500" {:breto/problem :http-status :status 500})
+                   (RuntimeException. "boom")]]
+    (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :http-status :status 404 :stage :resolve
+                                             :url "u" :source {:github "a/b"}})
+                               {:repo (fn [_] (throw failure))})]
+      (is (not (str/includes? (:summary d) "does not exist")) (ex-message failure))
+      (is (not (str/includes? (str/join (:advice d)) ":source")) (ex-message failure)))))
 
 (defn- github-refusal [status headers body]
   (diagnose/diagnose (ex-info "x" (cond-> {:breto/problem :http-status :status status :stage :resolve
