@@ -5,6 +5,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [breto.remote :as remote]
+            [breto.report :as report]
             [breto.sealed :as sealed]
             [breto.store :as store]
             [breto.support :as s]
@@ -403,3 +404,36 @@
     (let [{:keys [code out]} (deref run 10000 {:code ::waited})]
       (is (= 0 code) out)
       (is (= "1.2.3" (store/current-version config "tool"))))))
+
+(defn- refusing-breto!
+  "Runs breto with `config` while cosign refuses every signature."
+  [config args]
+  (let [{:keys [files texts]} (world)]
+    (s/breto! (merge {:registries [entry]} config) args
+              {:io (assoc (s/fake-io files texts (atom []))
+                          :run (constantly {:exit 1 :out "" :err "Error: none of the expected identities matched"})
+                          :which {"cosign" "/usr/bin/cosign"})})))
+
+(defn- saved-statuses [command]
+  (->> (report/load-runs) (filter #(= command (:command %))) first :results
+       (map (juxt :package :status))))
+
+(deftest install-reports-a-registry-that-failed-to-install
+  (let [{:keys [code out]} (refusing-breto! {} ["install" "tool"])]
+    (is (= 1 code) out)
+    (is (str/includes? out "registry-acme-toolchains") out)
+    (is (some #(= ["registry-acme-toolchains" :failed] %) (saved-statuses "install")))))
+
+(deftest install-of-another-package-still-reports-the-failed-registry
+  (let [defs (s/path "defs")
+        _ (fs/create-dirs defs)
+        _ (spit (str (fs/path defs "tool.edn"))
+                (pr-str (s/everywhere {:source {:github "acme/tool"} :asset "tool" :bins {"tool" "tool"}})))
+        {:keys [code out]} (refusing-breto! {:registries [(str defs) entry]} ["install" "tool"])]
+    (is (= 1 code) out)
+    (is (some #(= ["registry-acme-toolchains" :failed] %) (saved-statuses "install")))))
+
+(deftest test-reports-a-registry-that-failed-to-install
+  (let [{:keys [code out]} (refusing-breto! {} ["test" "tool"])]
+    (is (= 1 code) out)
+    (is (some #(= ["registry-acme-toolchains" :failed] %) (saved-statuses "test")))))
