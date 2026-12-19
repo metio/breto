@@ -286,10 +286,15 @@
                     (when (:prune config) " and breto gc uninstalls them")
                     "; add " (str/join " " (map pr-str names)) " to keep them.")))))
 
-(defn install [{:keys [opts chosen?] :as ctx} args]
-  (let [code (installing ctx "install" (targets ctx args)
-                         (fn [name version]
-                           (merge {:version version :verify? (:verify opts true)} (locked ctx name))))]
+(defn install
+  "Installs the named packages. The results of the published registries
+  installed for this run lead the report, so a registry that failed is
+  reported even when the packages asked for come from elsewhere."
+  [{:keys [opts chosen? registry-results] :as ctx} args]
+  (let [results (install-results ctx "install" (targets ctx args)
+                                 (fn [name version]
+                                   (merge {:version version :verify? (:verify opts true)} (locked ctx name))))
+        code (batch/finish! "install" (into (vec registry-results) results))]
     (when chosen? (unconfigured-hint ctx args))
     code))
 
@@ -299,7 +304,7 @@
   for this platform is skipped with a warning, so one list of packages
   serves a runner of every platform. A package that failed to install keeps
   its failure; one whose test fails reports that test."
-  [{:keys [config registry opts io] :as ctx} args]
+  [{:keys [config registry opts io registry-results] :as ctx} args]
   (let [installed (install-results ctx "test" (vec (supported-only registry (targets ctx args)))
                                    (fn [name version] {:version version :verify? (:verify opts true)}))
         run (or (:run-hook io) proc/run-bounded)
@@ -310,7 +315,7 @@
                                (catch Exception e (batch/failure io package version e)))
                           result))
                       installed)]
-    (batch/finish! "test" results)))
+    (batch/finish! "test" (into (vec registry-results) results))))
 
 (defn search
   "The definitions whose name, description or source contains every term."
