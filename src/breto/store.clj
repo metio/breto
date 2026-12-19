@@ -41,17 +41,33 @@
          sort)
     []))
 
+(declare read-meta)
+
+(defn- installed-millis
+  "The install time recorded in a version's metadata, as epoch milliseconds,
+  or nil when there is none that parses."
+  [config name version]
+  (when-let [installed (:installed (read-meta config name version))]
+    (try (.toEpochMilli (java.time.Instant/parse installed))
+         (catch Exception _ nil))))
+
 (defn versions
   "Installed versions of package `name`, most recently installed first. Hidden
-  entries are staging directories and symlinks are activation markers."
+  entries are staging directories and symlinks are activation markers. The
+  install time is the `:installed` instant of the version's metadata; the
+  directory's mtime stands in for a version installed without one, although
+  activation changes it when it writes into the version."
   [config name]
   (let [dir (package-dir config name)]
     (if (fs/directory? dir)
       (->> (fs/list-dir dir)
            (filter #(fs/directory? % {:nofollow-links true}))
            (remove #(str/starts-with? (str (fs/file-name %)) "."))
-           (map (fn [p] {:version (str (fs/file-name p))
-                         :modified (.toMillis (fs/last-modified-time p))}))
+           (map (fn [p]
+                  (let [version (str (fs/file-name p))]
+                    {:version version
+                     :modified (or (installed-millis config name version)
+                                   (.toMillis (fs/last-modified-time p)))})))
            (sort-by :modified >))
       [])))
 
