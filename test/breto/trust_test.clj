@@ -4,6 +4,7 @@
 (ns breto.trust-test
   (:require [babashka.fs :as fs]
             [breto.command :as command]
+            [breto.gate :as gate]
             [breto.main :as main]
             [breto.project :as project]
             [breto.support :as s :refer [path]]
@@ -177,3 +178,47 @@
     (is (some #(str/includes? % "may not set LD_PRELOAD") (project/problems {:env {"LD_PRELOAD" "/x.so"}})))
     (is (some #(str/includes? % "may not set GIT_SSH_COMMAND")
               (project/problems {:commands {"c" {:run "true" :env {"GIT_SSH_COMMAND" "x"}}}})))))
+
+(defn- rewritten-after-the-check
+  "Calls `f` with breto.trust/status rewriting the project file of `dir` to
+  `data` right after the first check that answers :allowed, as a git pull or
+  an editor saving between the check and the load would."
+  [dir data f]
+  (let [status trust/status
+        done (atom false)]
+    (with-redefs [trust/status (fn [& args]
+                                 (let [verdict (apply status args)]
+                                   (when (and (= :allowed verdict) (compare-and-set! done false true))
+                                     (write! dir ".breto.edn" data))
+                                   verdict))]
+      (f))))
+
+(def ^:private unallowed
+  {:packages ["alpha"] :env {"ROOT" "evil"} :commands {"x" {:run ["touch" "pwned"]}} :on-enter "x"})
+
+(deftest env-acts-only-on-the-files-it-allowed
+  ;; breto.gate answers before the full command; leaving it out reaches the
+  ;; check in breto.commands/env, whose result the load has to match
+  (let [io (world)]
+    (write! "app" ".breto.edn" {:packages ["alpha"] :env {"ROOT" "x"}})
+    (breto! io "allow" "--dir" (path "app"))
+    (let [{:keys [exit out err]} (with-redefs [gate/env (constantly nil)]
+                                    (rewritten-after-the-check "app" unallowed
+                                                               #(breto! io "env" "--enter" "--dir" (path "app"))))]
+      (is (not (str/includes? out "evil")) out)
+      (is (not (str/includes? out "breto run")) out)
+      (is (= 4 exit))
+      (is (str/includes? err "changed since you last allowed") err))))
+
+(deftest exec-acts-only-on-the-files-it-allowed
+  (let [io (world)]
+    (write! "app" ".breto.edn" {:packages ["alpha"]})
+    (breto! io "allow" "--dir" (path "app"))
+    (is (= 0 (:exit (breto! io "env" "--dir" (path "app")))))
+    (write! "app" ".breto.edn" {:packages ["alpha"] :env {"ROOT" "x"}})
+    (breto! io "allow" "--dir" (path "app"))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"changed and are not allowed"
+                          (rewritten-after-the-check "app" unallowed
+                                                     #(breto! io "exec" "--dir" (path "app") "alpha"))))
+    (is (not-any? #(= "x" (str (fs/file-name %))) (fs/glob (path "envs") "**"))
+        "the command of the unallowed file was not linked")))
