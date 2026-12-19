@@ -507,7 +507,8 @@
                                         (throw e)))))
                                 (sealed/seal! dest)
                                 (store/write-meta! config (:name pkg) version
-                                                   (cond-> {:sha256 sha256 :asset (:asset artifact) :verified verify? :signed signed?}
+                                                   (cond-> {:sha256 sha256 :asset (:asset artifact) :verified verify? :signed signed?
+                                                             :installed (System/currentTimeMillis)}
                                                      sum (assoc :sum sum)
                                                      modules (assoc :modules modules)
                                                      addons (assoc :addons addons)
