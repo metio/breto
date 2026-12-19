@@ -222,3 +222,44 @@
                                                      #(breto! io "exec" "--dir" (path "app") "alpha"))))
     (is (not-any? #(= "x" (str (fs/file-name %))) (fs/glob (path "envs") "**"))
         "the command of the unallowed file was not linked")))
+
+(defn- release!
+  "Installs `version` of the registry acme/toolchains by hand, holding the
+  group @tools with `group`, and makes it the active release."
+  [version group]
+  (let [dir (path "store" "registry-acme-toolchains" version)
+        current (path "store" "registry-acme-toolchains" "current")]
+    (fs/create-dirs dir)
+    (spit (str (fs/path dir "@tools.edn")) (pr-str group))
+    (fs/delete-if-exists current)
+    (fs/create-sym-link current version)))
+
+(defn- breto-with-registry! [io & args]
+  (let [err (java.io.StringWriter.)
+        result (binding [*err* err]
+                 (s/breto! {:registries [(path "packages") {:github "acme/toolchains"}] :env-dir (path "envs")}
+                           args
+                           {:io (assoc io :exec (constantly 0)) ::s/no-allow true}))]
+    (assoc result :err (str err) :exit (main/exit-code (first args) (:code result)))))
+
+(deftest an-installed-registry-update-keeps-the-allowance
+  (let [io (world)]
+    (release! "2026.12.1" {:members ["alpha"]})
+    (write! "app" ".breto.edn" {:packages ["@tools"]})
+    (let [{:keys [code out]} (breto-with-registry! io "allow" "--dir" (path "app"))]
+      (is (= 0 code))
+      (is (not (str/includes? out "registry-acme-toolchains")) "the registry's group files are not part of it"))
+    (is (= 0 (:exit (breto-with-registry! io "env" "--dir" (path "app")))))
+    (testing "a new release of the registry"
+      (release! "2026.12.2" {:members ["alpha"] :env {"FROM" "new"}})
+      (let [{:keys [exit err]} (breto-with-registry! io "env" "--dir" (path "app"))]
+        (is (= 0 exit) err)))
+    (testing "the project's own files still need a new allowance"
+      (write! "app" ".breto.edn" {:packages ["@tools"] :env {"A" "b"}})
+      (let [{:keys [exit err]} (breto-with-registry! io "env" "--dir" (path "app"))]
+        (is (= 4 exit))
+        (is (str/includes? err "changed since you last allowed"))))
+    (testing "a local file of the project"
+      (breto-with-registry! io "allow" "--dir" (path "app"))
+      (write! "app" ".breto.local.edn" {:env {"A" "c"}})
+      (is (= 4 (:exit (breto-with-registry! io "env" "--dir" (path "app"))))))))

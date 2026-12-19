@@ -27,9 +27,13 @@
 (defn load-groups
   "Groups from `builtin`, the files built into breto, and `dirs`, keyed by
   @NAME. A group in a later directory is merged over the one before it, so an
-  overlay can replace its :members."
+  overlay can replace its :members. :sealed-files lists the files of a
+  group that lie in one of the directories `sealed`, the releases of
+  installed registries, whose content breto verified when it installed
+  them."
   ([dirs] (load-groups nil dirs))
-  ([builtin dirs]
+  ([builtin dirs] (load-groups builtin dirs nil))
+  ([builtin dirs sealed]
    (->> (catalog/entries builtin dirs group-name?)
          (reduce (fn [acc [label file-name text]]
                    (let [name (str (fs/strip-ext file-name))
@@ -38,8 +42,10 @@
                                       (throw (ex-info (str "invalid group " name ": " label " is not valid EDN: " (ex-message e))
                                                       {:breto/problem :invalid-package :package name :files [label]
                                                        :problems [(str "not valid EDN: " (ex-message e))]}))))]
-                     (update acc name #(-> (merge % (if (map? group) group {:members group}))
-                                           (update :files (fnil conj []) label)))))
+                     (update acc name #(cond-> (-> (merge % (if (map? group) group {:members group}))
+                                                   (update :files (fnil conj []) label))
+                                         (some (fn [d] (= (str (fs/parent label)) (str d))) sealed)
+                                         (update :sealed-files (fnil conj []) label)))))
                  {})
          (into {} (map (fn [[name group]]
                          (when-let [problems (seq (group-problems group))]
