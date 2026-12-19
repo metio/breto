@@ -167,7 +167,9 @@
                                         (warn-broken! warned))
                             :groups groups
                             :locks (registry/load-locks dirs lockfile/read-lock)
-                            :published (vec names) :reload #(load ctx))
+                            :published (vec names)
+                            :unloaded (vec (map remote/package-name missing))
+                            :reload #(load ctx))
                      (update :config #(try (configured (expand %) groups)
                                            (catch clojure.lang.ExceptionInfo e
                                              (if (and (seq missing) (needs-registries? command))
@@ -183,8 +185,10 @@
   first: under update and sync all of them when no packages are named, else
   those not installed yet. env and run report on stderr, since their stdout
   may be shell code, and skip it with --no-install. Their results are
-  under :registry-results."
-  [{:keys [config published opts] :as ctx} command args]
+  under :registry-results. `ctx` is also loaded again when another run
+  installed a registry that was missing when it was loaded, as a run that
+  waited for the store lock finds."
+  [{:keys [config published unloaded opts] :as ctx} command args]
   (let [missing (remove #(store/current-version config %) published)
         names (cond (installs-registries command) (if (seq args) missing published)
                     (and (fetches-registries command) (not (false? (:install opts)))) missing)]
@@ -192,7 +196,9 @@
       (let [results (binding [*out* (if (#{"env" "run" "exec"} command) *err* *out*)]
                       (commands/install-registries ctx command (vec names)))]
         (assoc ((:reload ctx)) :registry-results results))
-      ctx)))
+      (if (some #(store/current-version config %) unloaded)
+        ((:reload ctx))
+        ctx))))
 
 (def ^:private changes-store
   "The commands that change the store, and so run under its lock."
@@ -212,6 +218,17 @@
            (binding [*out* *err*]
              (println (str "[WARN] could not update the lock file " path ": " (ex-message e))))))))
 
+(defn- on-store-wait
+  "The wait callback of the store lock: prints that this run waits for the
+  run `pid`, or with --no-wait gives up at once."
+  [{:keys [opts]}]
+  (fn [pid]
+    (if (false? (:wait opts))
+      (throw (ex-info (str "another breto run (process " pid ") is changing the store")
+                      {:breto/problem :store-busy :pid pid}))
+      (binding [*out* *err*]
+        (println (str "waiting for another breto run (process " pid ") to finish with the store"))))))
+
 (defn- locked
   "Runs `f` with `ctx` under the store lock when `command` changes the store,
   after installing the published registries it needs, and records the lock
@@ -226,10 +243,13 @@
              code (f ctx)]
          (record-lock! ctx command)
          code))
-    (f (if (and (fetches-registries command)
-                (some #(nil? (store/current-version (:config ctx) %)) (:published ctx)))
-         (store/with-store-lock (:config ctx) (constantly nil) #(registries-first ctx command args))
-         ctx))))
+    ;; --no-install installs nothing, so it never waits for the lock: the
+    ;; hook runs it, and Ctrl-C may not reach a command a prompt hook runs.
+    (f (cond (not (fetches-registries command)) ctx
+             (false? (:install (:opts ctx))) (registries-first ctx command args)
+             (some #(nil? (store/current-version (:config ctx) %)) (:published ctx))
+             (store/with-store-lock (:config ctx) (on-store-wait ctx) #(registries-first ctx command args))
+             :else ctx))))
 
 (def ^:private reported
   "Commands whose last run breto report shows."
