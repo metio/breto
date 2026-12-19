@@ -572,3 +572,40 @@
       (is (str/ends-with? (:program (ex-data e)) "tar"))
       (is (str/includes? summary "could not start"))
       (is (not-any? #(str/includes? % "free space") advice)))))
+
+(deftest reinstalling-the-active-version-keeps-its-commands-until-the-replacement-is-ready
+  (let [cfg (config)
+        io (serve-tool "1.0.0")
+        bin (fs/path (:bin-dir cfg) "tool")]
+    (install/install! cfg io tool {})
+    (let [good (:sha256 (store/read-meta cfg "tool" "1.0.0"))
+          seen (atom [])
+          delete-tree! sealed/delete-tree!]
+      (fs/delete (fs/path (:store cfg) "tool" ".meta-1.0.0.edn"))
+      ;; Deleting a tree is the slow step of a reinstall: no command may be
+      ;; missing after one.
+      (with-redefs [sealed/delete-tree! (fn [dir]
+                                          (delete-tree! dir)
+                                          (swap! seen conj (fs/exists? bin)))]
+        (install/install! cfg io tool {:version "1.0.0" :expect-sha256 good}))
+      (is (seq @seen))
+      (is (every? true? @seen) "bin/tool resolves throughout the reinstall")
+      (is (= "#!/bin/sh\necho 1.0.0\n" (slurp (str bin))))
+      (is (sealed/sealed? (store/version-dir cfg "tool" "1.0.0"))))))
+
+(deftest a-failed-replacement-restores-the-active-version
+  (let [cfg (config)
+        io (serve-tool "1.0.0")
+        bin (fs/path (:bin-dir cfg) "tool")]
+    (install/install! cfg io tool {})
+    (let [good (:sha256 (store/read-meta cfg "tool" "1.0.0"))
+          move fs/move]
+      (fs/delete (fs/path (:store cfg) "tool" ".meta-1.0.0.edn"))
+      (with-redefs [fs/move (fn [src dest & more]
+                              (if (= "staged" (str (fs/file-name src)))
+                                (throw (java.io.IOException. "move failed"))
+                                (apply move src dest more)))]
+        (is (thrown? Exception
+                     (install/install! cfg io tool {:version "1.0.0" :expect-sha256 good}))))
+      (is (= "#!/bin/sh\necho 1.0.0\n" (slurp (str bin))))
+      (is (sealed/sealed? (store/version-dir cfg "tool" "1.0.0"))))))
