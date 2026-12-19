@@ -126,6 +126,18 @@
     (is (empty? (fs/list-dir (at "bash"))))
     (is (empty? (fs/list-dir (at "man" "man1"))))))
 
+(deftest uninstalling-removes-links-made-under-another-spelling-of-the-store
+  (fs/create-dirs (at "real"))
+  (fs/create-sym-link (at "alias") (at "real"))
+  (let [cfg-a (assoc (config) :store (at "alias" "store"))
+        cfg-b (assoc (config) :store (at "real" "store"))]
+    (install/install! cfg-a (serve (sorted-map "1.0.0" (release "1.0.0"))) (tool shipped) {:version "1.0.0"})
+    (let [links (store/links-into cfg-b "tool" [])]
+      (is (some #(str/ends-with? % "man1/tool.1.gz") links))
+      (store/uninstall! cfg-b "tool" links))
+    (is (not (fs/exists? (at "man" "man1" "tool.1.gz") {:nofollow-links true})))
+    (is (not (fs/exists? (at "bash" "tool") {:nofollow-links true})))))
+
 (deftest files-breto-did-not-link-are-left-alone
   (let [cfg (config)]
     (fs/create-dirs (at "bash"))
