@@ -2,7 +2,10 @@
 ;; SPDX-License-Identifier: 0BSD
 
 (ns breto.progress-test
-  (:require [breto.progress :as progress]
+  (:require [breto.batch :as batch]
+            [breto.config :as config]
+            [breto.hooks :as hooks]
+            [breto.progress :as progress]
             [briko.terminal.fake :as fake]
             [briko.text :as text]
             [clojure.string :as str]
@@ -112,3 +115,26 @@
                     (str out)))]
     (is (str/starts-with? (written (fake/terminal {:tty {:stderr true}})) "\r"))
     (is (= "[1/1] p\n" (written (fake/terminal {:tty {:stderr false}}))))))
+
+(deftest a-hook-warning-starts-its-own-line-under-the-status-line
+  (let [out (java.io.StringWriter.)
+        opts {:terminal (fake/terminal {:tty {:stderr true} :size [24 80]})}
+        report (progress/terminal-reporter out opts)
+        session (hooks/session (merge (config/defaults) {:hooks {:installed ["false"]}}) "update"
+                               {:run-hook (constantly {:exit 1})
+                                :warn #(progress/warning out opts %)
+                                :os "Linux" :which (constantly nil)})
+        events (batch/broadcast report (hooks/listener session "update"))]
+    (run! events [{:type :start :index 1 :total 2 :package "foo"}
+                  {:type :finish :status :installed :package "foo" :result {:name "foo" :status :installed}}
+                  {:type :start :index 2 :total 2 :package "bar"}
+                  {:type :finish :status :installed :package "bar" :result {:name "bar" :status :installed}}
+                  {:type :end}])
+    (let [written (str out)]
+      (is (= 2 (count (re-seq #"\[WARN\]" written))))
+      (is (= 2 (count (re-seq #"\r\u001b\[K\[WARN\] the hook false exited with 1\n" written))) written))))
+
+(deftest a-warning-off-a-terminal-is-a-plain-line
+  (let [out (java.io.StringWriter.)]
+    (progress/warning out {:terminal (fake/terminal {:tty {:stderr false}})} "careful")
+    (is (= "[WARN] careful\n" (str out)))))

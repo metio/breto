@@ -25,6 +25,7 @@
             [breto.package :as package]
             [breto.platform :as platform]
             [breto.proc :as proc]
+            [breto.progress :as progress]
             [breto.profile :as profile]
             [breto.project :as project]
             [breto.projects :as projects]
@@ -87,7 +88,7 @@
   [{:keys [io]}]
   (when-let [run-hook (:run-hook io)]
     {:run-hook run-hook
-     :warn #(binding [*out* *err*] (println (str "[WARN] " %)))
+     :warn #(progress/warning *err* nil %)
      :os (System/getProperty "os.name")
      :which #(some-> (fs/which %) str)}))
 
