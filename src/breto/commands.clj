@@ -1475,7 +1475,7 @@
       failed? (batch/finish! "lock" all-results)
       current? (do (println (str "[OK] " path " is up to date")) 0)
       (:check opts) (do (println (str "[ERROR] " path " is out of date; run breto lock " dir)) 1)
-      :else (do (spit path text)
+      :else (do (lockfile/write-text! path text)
                 (println (str "[OK] wrote " path " with " (count specs) " versions"
                               (when (< 1 (count platforms)) (str " for " (str/join ", " platforms)))))
                 0))))

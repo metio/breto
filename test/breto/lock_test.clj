@@ -4,6 +4,8 @@
 (ns breto.lock-test
   (:require [babashka.fs :as fs]
             [breto.catalog :as catalog]
+            [briko.fs :as bfs]
+            [briko.fs.fake :as fake]
             [breto.diagnose :as diagnose]
             [breto.lockfile :as lockfile]
             [breto.platform :as platform]
@@ -144,3 +146,26 @@
       (is (nil? (:running run)) (pr-str run))
       (is (:finished run))
       (is (= ["alpha"] (map :package (:results run)))))))
+
+(deftest an-interrupted-lock-leaves-the-old-file-intact
+  (let [{:keys [io]} (world)
+        file (path "shared" "breto.lock")]
+    (group! ["alpha@0.9.0"])
+    (is (= 0 (:code (breto! io "lock" (path "shared")))))
+    (let [before (slurp file)]
+      (group! ["alpha@1.0.0"])
+      ;; The write fails part-way whichever way it is made: a spit stops half
+      ;; way, and an atomic write stops before its rename.
+      (let [real spit
+            atomic bfs/atomic-write!]
+        (with-redefs [bfs/atomic-write! (fn [p text & [opts]]
+                                          (atomic p text (cond-> opts
+                                                          (= "breto.lock" (str (fs/file-name p)))
+                                                          (assoc :ops (fake/failing :move 1)))))
+                      spit (fn [f text & opts]
+                        (if (= "breto.lock" (str (fs/file-name f)))
+                          (do (real f (subs text 0 (quot (count text) 2)))
+                              (throw (ex-info "disk full" {})))
+                          (apply real f text opts)))]
+        (try (breto! io "lock" (path "shared")) (catch Exception _))))
+      (is (= before (slurp file))))))

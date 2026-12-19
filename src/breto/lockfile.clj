@@ -146,6 +146,13 @@
                        [name previous])))))
          names)))
 
+(defn write-text!
+  "Replaces the lock file at `path` with `text` in one rename. A symbolic link
+  at `path` is followed and its target replaced, so a lock file kept in
+  another checkout and linked into place goes on receiving the updates."
+  [path text]
+  (bfs/atomic-write! (fs/absolutize path) text {:symlink :follow}))
+
 (defn write!
   "Rewrites the lock file at `path` from the store, keeping its header. The
   file is replaced in one rename, and left alone when its content would not
@@ -157,7 +164,7 @@
          text (render {:header header :entries (snapshot config registry (:packages config) entries)})]
      (when-not (and (fs/exists? path) (= text (slurp (str path))))
        (fs/create-dirs (fs/parent (fs/absolutize path)))
-       (bfs/atomic-write! (fs/absolutize path) text)
+       (write-text! path text)
        true))))
 
 (defn locked-entry

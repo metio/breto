@@ -190,3 +190,13 @@
         (store/write-meta! cfg "caddy" "2.11.9" {:sum "h1:abc=" :asset "caddy"})
         (is (= {"caddy" {:version "2.11.9" :sum "h1:abc=" :asset "caddy"}}
                (lockfile/snapshot cfg ["caddy"] entries)))))))
+
+(deftest a-symlinked-lock-file-keeps-its-link
+  (let [file (path "breto.lock")
+        target (path "dotfiles" "breto.lock")]
+    (fs/create-dirs (path "dotfiles"))
+    (spit target ";; header\n{\"absent\" {:version \"1\"}}\n")
+    (fs/create-sym-link file target)
+    (is (lockfile/write! (str file) {:store (path "store") :packages []}))
+    (is (fs/sym-link? file) "the lock file is still a link")
+    (is (= ";; header\n{}\n" (slurp (str target))) "the linked file holds the new content")))
