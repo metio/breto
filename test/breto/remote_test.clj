@@ -346,3 +346,60 @@
     (is (= [["end" "0" "1" "2"]] (map #(subvec % 0 4) second-run))
         "the registry batch found everything current, the package batch failed")
     (is (str/includes? (peek (first second-run)) "2 up to date"))))
+
+(defn- holding-the-store-lock
+  "Holds the lock of the test store on another thread until the returned
+  promise is delivered, running `during` while holding it, and returns once
+  the lock is held."
+  ([] (holding-the-store-lock (fn [])))
+  ([during]
+   (let [held (promise) release (promise)]
+     (future (store/with-store-lock {:store (s/path "store")} (fn [_])
+               #(do (deliver held true) (during) @release)))
+     @held
+     release)))
+
+(deftest env-without-installing-does-not-wait-for-the-store-lock
+  (let [project (s/path "project")
+        _ (fs/create-dirs project)
+        _ (spit (str (fs/path project ".breto.edn")) (pr-str {:packages ["tool"]}))
+        release (holding-the-store-lock)
+        run (future (binding [*err* (java.io.StringWriter.)]
+                      (try (breto! {} ["env" "--no-install" "--dir" project] (atom []))
+                           (catch clojure.lang.ExceptionInfo e e))))
+        result (deref run 5000 ::waited)]
+    (deliver release true)
+    (deref run 10000 nil)
+    (is (not= ::waited result) "env --no-install never waits for another run")))
+
+(deftest env-without-waiting-gives-up-while-another-run-holds-the-store
+  (let [project (s/path "project")
+        _ (fs/create-dirs project)
+        _ (spit (str (fs/path project ".breto.edn")) (pr-str {:packages ["tool"]}))
+        release (holding-the-store-lock)
+        run (future (let [err (java.io.StringWriter.)]
+                      (binding [*err* err]
+                        (try (assoc (breto! {} ["env" "--no-wait" "--dir" project] (atom [])) :err (str err))
+                             (catch clojure.lang.ExceptionInfo e {:problem (:breto/problem (ex-data e))})))))
+        result (deref run 5000 ::waited)]
+    (deliver release true)
+    (deref run 10000 nil)
+    (is (not= ::waited result) "env --no-wait gives up at once")
+    (is (or (= :store-busy (:problem result)) (str/includes? (str (:err result) (:out result)) "is changing the store"))
+        (pr-str result))))
+
+(deftest install-waiting-for-a-run-that-installs-the-registry-sees-its-packages
+  (let [{:keys [code out]} (breto! {} ["update"] (atom []))
+        _ (is (= 0 code) out)
+        config {:store (s/path "store")}
+        installed (store/package-dir config "registry-acme-toolchains")
+        aside (s/path "aside")
+        _ (fs/move installed aside)
+        started (promise)
+        release (holding-the-store-lock #(do @started (Thread/sleep 500) (fs/move aside installed)))
+        run (future (binding [*err* (java.io.StringWriter.)] (breto! {} ["install" "tool"] (atom []))))]
+    (deliver started true)
+    (deliver release true)
+    (let [{:keys [code out]} (deref run 10000 {:code ::waited})]
+      (is (= 0 code) out)
+      (is (= "1.2.3" (store/current-version config "tool"))))))
