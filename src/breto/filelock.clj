@@ -50,7 +50,7 @@
                       (apply [_ _] (java.util.concurrent.locks.ReentrantLock.)))))
 
 (defn- own-pid []
-  (try (str (fs/read-link "/proc/self")) (catch Exception _ "unknown")))
+  (str (.pid (java.lang.ProcessHandle/current))))
 
 (defn with-lock
   "Runs `f` holding the lock of `dir`, creating the directory. When another
