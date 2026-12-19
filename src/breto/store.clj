@@ -43,6 +43,14 @@
 
 (declare read-meta)
 
+(defn- installed-millis
+  "The install time recorded in a version's metadata, as epoch milliseconds,
+  or nil when there is none that parses."
+  [config name version]
+  (when-let [installed (:installed (read-meta config name version))]
+    (try (.toEpochMilli (java.time.Instant/parse installed))
+         (catch Exception _ nil))))
+
 (defn versions
   "Installed versions of package `name`, most recently installed first. Hidden
   entries are staging directories and symlinks are activation markers. The
@@ -58,7 +66,7 @@
            (map (fn [p]
                   (let [version (str (fs/file-name p))]
                     {:version version
-                     :modified (or (:installed (read-meta config name version))
+                     :modified (or (installed-millis config name version)
                                    (.toMillis (fs/last-modified-time p)))})))
            (sort-by :modified >))
       [])))

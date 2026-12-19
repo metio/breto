@@ -471,7 +471,7 @@
    "store/alpha" [:dir],
    "store/alpha/.meta-1.0.0.edn"
    [:file
-    "{:sha256 \"4881687d6c8fc7486ebe2a86b3c37627454f8090135844a400d1d7f9e51d3719\", :asset \"alpha\", :verified false, :signed false}"
+    "{:sha256 \"4881687d6c8fc7486ebe2a86b3c37627454f8090135844a400d1d7f9e51d3719\", :asset \"alpha\", :verified false, :signed false, :installed \"<time>\"}"
     false],
    "store/alpha/1.0.0" [:dir],
    "store/alpha/1.0.0/alpha"
@@ -506,7 +506,8 @@
    "4881687d6c8fc7486ebe2a86b3c37627454f8090135844a400d1d7f9e51d3719",
    :asset "alpha",
    :verified false,
-   :signed false},
+   :signed false,
+   :installed "<time>"},
   :lock
   {"alpha"
    {:version "1.0.0",
@@ -537,7 +538,7 @@
    "store/alpha" [:dir],
    "store/alpha/.meta-1.0.0.edn"
    [:file
-    "{:sha256 \"4881687d6c8fc7486ebe2a86b3c37627454f8090135844a400d1d7f9e51d3719\", :asset \"alpha\", :verified false, :signed false}"
+    "{:sha256 \"4881687d6c8fc7486ebe2a86b3c37627454f8090135844a400d1d7f9e51d3719\", :asset \"alpha\", :verified false, :signed false, :installed \"<time>\"}"
     false],
    "store/alpha/1.0.0" [:dir],
    "store/alpha/1.0.0/alpha"
