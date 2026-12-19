@@ -478,8 +478,8 @@
                              dest (store/version-dir config (:name pkg) version)]
                          (when in-place?
                            (staged io :build context
-                             #(do (sealed/delete-tree! dest)
-                                  (try
+                             #(let [old (sealed/set-aside! dest (fs/path work "replaced"))]
+                                (try
                                     (if (= :texlive (package/source-kind pkg))
                                       (let [installer (fs/path work "installer")]
                                         (archive/unpack! (:installer-archive fetched) :tar "install-tl-unx.tar.gz" installer 1)
@@ -490,12 +490,21 @@
                                       (tree-file! pkg artifact dest path))
                                     (catch Throwable e
                                       (sealed/delete-tree! dest)
+                                      (sealed/restore! old dest)
                                       (throw e))))))
                          (staged io :place context
                            #(do (when-not in-place?
                                   (place! pkg artifact (or built unpacked) staging)
-                                  (sealed/delete-tree! dest)
-                                  (fs/move staging dest {:atomic-move true}))
+                                  ;; An installed version stays in place until its
+                                  ;; replacement is ready; the old tree then goes
+                                  ;; into the work directory, whose cleanup deletes
+                                  ;; it, so no command waits on that deletion.
+                                  (let [old (sealed/set-aside! dest (fs/path work "replaced"))]
+                                    (try
+                                      (fs/move staging dest {:atomic-move true})
+                                      (catch Throwable e
+                                        (sealed/restore! old dest)
+                                        (throw e)))))
                                 (sealed/seal! dest)
                                 (store/write-meta! config (:name pkg) version
                                                    (cond-> {:sha256 sha256 :asset (:asset artifact) :verified verify? :signed signed?}

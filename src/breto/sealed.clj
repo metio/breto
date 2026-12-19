@@ -74,3 +74,24 @@
         (f)
         (finally
           (run! seal-one! (filter #(fs/exists? % {:nofollow-links true}) (concat (reverse dirs) [target]))))))))
+
+(defn set-aside!
+  "Renames the tree at `dir`, sealed or not, to `aside`, which must not exist,
+  and returns `aside`; nil when there is no tree at `dir`. A sealed directory
+  is opened for the rename, since moving it to another parent rewrites its
+  `..` entry; the caller seals or deletes it afterwards."
+  [dir aside]
+  (when (fs/directory? dir {:nofollow-links true})
+    (unseal-one! dir)
+    (fs/move dir aside {:atomic-move true})
+    aside))
+
+(defn restore!
+  "Renames the tree `aside` returned by [[set-aside!]] back to `dir` and seals
+  it again; nothing when `aside` is nil."
+  [aside dir]
+  (when aside
+    (when (fs/exists? dir {:nofollow-links true})
+      (delete-tree! dir))
+    (fs/move aside dir {:atomic-move true})
+    (seal! dir)))
