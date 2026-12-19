@@ -89,11 +89,14 @@
   (bfs/replace-symlink! (str link) (str target) {:replace-file? true :fsync? false}))
 
 (defn- points-into?
-  "Whether `link` is a symlink whose target lies in `dir`, read without
-  following it, so a link whose target is gone still counts."
+  "Whether `link` is a symlink whose target lies in `dir`. Both sides are
+  canonicalised, so a link made under another spelling of the store counts,
+  and canonicalising tolerates a missing tail, so a link whose target is gone
+  counts too."
   [dir link]
   (and (fs/sym-link? link)
-       (str/starts-with? (str (fs/read-link link)) (str dir "/"))))
+       (fs/starts-with? (fs/canonicalize (fs/path (fs/parent link) (fs/read-link link)))
+                        (fs/canonicalize dir))))
 
 (defn share-links-into
   "The man page, completion and desktop entry links that point into the store
