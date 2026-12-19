@@ -77,6 +77,14 @@
     (is (= [{:package "registry-x" :status :installed}] (:results (runs "env"))))
     (is (:running (runs "update")) "another command's run is left alone")))
 
+(deftest settling-leaves-another-process-s-run-of-the-same-command-alone
+  (report/save! {:command "update" :results [{:package "x" :status :installed}]})
+  (report/save! {:command "update" :results [] :running true :total 3 :pid (inc (.pid (java.lang.ProcessHandle/current)))})
+  (runner/settle! "update")
+  (let [[run] (report/load-runs)]
+    (is (:running run) "the run of another process is still running")
+    (is (= [] (:results run)))))
+
 (deftest the-readme-puts-options-of-run-and-exec-before-the-command
   (let [readme (slurp "README.md")]
     (doseq [command ["run" "exec"]

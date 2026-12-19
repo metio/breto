@@ -268,14 +268,13 @@
          (throw e))))
 
 (defn settle!
-  "Saves the run of `command` as finished when the command returned while its
-  report still says it is running. Progress is recorded after every package,
-  and a command that ends without a final report of its own, such as lock or
+  "Saves the run of `command` this process recorded as finished when the
+  command returned while its report still says it is running. Progress is
+  recorded after every package, and a command that ends without a final report of its own, such as lock or
   the registry installs of env, would otherwise stay running for good."
   [command]
   (try
-    (when-let [running (first (filter #(and (= command (:command %)) (:running %)) (report/load-runs)))]
-      (report/save! (dissoc running :running :total :updated)))
+    (report/settle! command)
     (catch Exception e
       (binding [*out* *err*]
         (println (str "[WARN] could not save the report to " (report/state-path) ": " (ex-message e)))))))

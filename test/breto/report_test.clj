@@ -84,3 +84,28 @@
 
 (deftest running-headings-tolerate-missing-counts
   (is (= "breto update is running: 2 done" (report/heading {:command "update" :running true :results [{} {}]}))))
+
+(defn- dead-pid
+  "The id of a process that has already exited."
+  []
+  (let [p (.start (ProcessBuilder. ["true"]))]
+    (.waitFor p)
+    (.pid p)))
+
+(deftest a-run-in-progress-is-the-latest-run
+  (report/save! {:command "gc" :results [{:package "a" :status :removed}]})
+  (report/save! {:command "update" :running true :total 5 :results [{:package "b" :status :current}]})
+  (is (= ["gc" "update"] (map :command (report/load-runs))))
+  (is (str/includes? (with-out-str ((requiring-resolve 'breto.commands/show-report) {:opts {:brief true}} []))
+                     "update is running")))
+
+(deftest a-run-whose-process-is-gone-was-interrupted
+  (report/save! {:command "update" :running true :total 3 :pid (dead-pid)
+                 :results [{:package "a" :status :current} {:package "b" :status :current}]})
+  (let [[run] (report/load-runs)]
+    (is (str/starts-with? (report/heading run) "breto update was interrupted after 2 of 3, last at "))
+    (is (str/starts-with? (report/brief run {}) "breto update was interrupted"))))
+
+(deftest a-run-of-this-process-is-running
+  (report/save! {:command "update" :running true :total 3 :results []})
+  (is (str/starts-with? (report/heading (first (report/load-runs))) "breto update is running: 0 of 3")))

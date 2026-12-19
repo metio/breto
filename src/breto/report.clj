@@ -97,12 +97,30 @@
   (.format (.atZone (Instant/parse instant) (ZoneId/systemDefault))
            (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss z")))
 
+(defn- own-pid [] (.pid (java.lang.ProcessHandle/current)))
+
+(defn interrupted?
+  "Whether `run` is recorded as running while the process that recorded it is
+  gone, as after a kill or a Ctrl-C, which end a run without its final report."
+  [{:keys [running pid]}]
+  (boolean (and running pid
+                (not (.orElse (.map (java.lang.ProcessHandle/of pid)
+                                    (reify java.util.function.Function
+                                      (apply [_ h] (.isAlive ^java.lang.ProcessHandle h))))
+                              false)))))
+
 (defn heading
-  "The line above a saved run: when it finished, or how far a running one got."
-  [{:keys [command running total results updated finished]}]
-  (if running
+  "The line above a saved run: when it finished, how far a running one got, or
+  where an interrupted one stopped."
+  [{:keys [command running total results updated finished] :as run}]
+  (cond
+    (interrupted? run)
+    (str "breto " command " was interrupted after " (count results) (when total (str " of " total))
+         (when updated (str ", last at " (local-time updated))))
+    running
     (str "breto " command " is running: " (count results) (when total (str " of " total)) " done"
          (when updated (str ", last at " (local-time updated))))
+    :else
     (str "breto " command " finished " (local-time finished))))
 
 (defn- aborted-line [command {:keys [message]}]
@@ -151,18 +169,19 @@
                                        [(str "+" (- (count failed) (count shown)) " more failures; breto report shows them all")]))))))))
 
 (defn load-runs
-  "The last recorded run of each command, oldest first."
+  "The last recorded run of each command, oldest first by when its report was
+  last written, so a run still in progress is the latest."
   []
   (let [path (state-path)
         runs (when (fs/exists? path) (edn/read-string (slurp path)))]
-    (sort-by :finished (if (:command runs) [runs] (vals runs)))))
+    (sort-by #(or (:finished %) (:updated %)) (if (:command runs) [runs] (vals runs)))))
 
 (defn- save-unlocked! [report]
   (let [path (state-path)
         runs (into {} (map (juxt :command identity)) (load-runs))
         stamped (if (:running report)
-                  (assoc report :updated (str (Instant/now)))
-                  (assoc (dissoc report :running :total :updated) :finished (str (Instant/now))))]
+                  (assoc report :updated (str (Instant/now)) :pid (or (:pid report) (own-pid)))
+                  (assoc (dissoc report :running :total :updated :pid) :finished (str (Instant/now))))]
     (fs/create-dirs (fs/parent path))
     ;; A progress report is rewritten many times a run and only describes it,
     ;; so it is not forced to disk.
@@ -175,3 +194,13 @@
   [report]
   (filelock/with-lock (str (fs/parent (state-path))) (fn [_])
     #(save-unlocked! report)))
+
+(defn settle!
+  "Saves the run of `command` that this process recorded as running as
+  finished, under the report lock, leaving a run of another process alone."
+  [command]
+  (filelock/with-lock (str (fs/parent (state-path))) (fn [_])
+    #(when-let [running (first (filter (fn [run] (and (= command (:command run)) (:running run)
+                                                       (= (own-pid) (:pid run))))
+                                       (load-runs)))]
+       (save-unlocked! (dissoc running :running :total :updated :pid)))))
