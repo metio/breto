@@ -5,6 +5,7 @@
   (:require [babashka.fs :as fs]
             [breto.support :as s]
             [breto.sealed :as sealed]
+            [briko.fs :as bfs]
             [babashka.process :as process]
             [breto.install :as install]
             [breto.package :as package]
@@ -112,7 +113,7 @@
     (install/install! cfg io v2 {:version "2.0.0"})
     (is (= "bash 2.0.0" (content "bash" "tool")))
     (is (not (fs/exists? (at "zsh" "_tool") {:nofollow-links true})))
-    (install/use! cfg v1 "1.0.0")
+    (install/use! cfg {} v1 "1.0.0")
     (is (= "bash 1.0.0" (content "bash" "tool")))
     (is (= "zsh 1.0.0" (content "zsh" "_tool")))))
 
@@ -192,6 +193,46 @@
     (is (some #(str/includes? % "it printed nothing") warnings))
     (is (some #(str/includes? % "ran longer than 30 seconds") warnings))
     (is (not (fs/exists? (at "bash" "tool"))))))
+
+(deftest a-completion-write-that-fails-part-way-is-regenerated-by-the-next-run
+  (let [cfg (config)
+        calls (atom 0)
+        pkg (tool {:completions {:bash {:args ["completion" "bash"]}}})
+        io (serve (sorted-map "1.0.0" (release "1.0.0"))
+                  :run-hook (fn [_] (swap! calls inc) {:exit 0 :out "complete -F _tool tool" :err ""}))
+        target (fs/path (store/version-dir cfg "tool" "1.0.0") (share/generated-path :bash))
+        completion? #(str/includes? (str %) ".breto/completions")
+        no-space #(throw (java.io.IOException. "No space left on device"))
+        spit* spit
+        atomic-write* bfs/atomic-write!
+        {:keys [warnings]} (with-redefs [spit (fn [f content & opts]
+                                                (if (completion? f)
+                                                  (do (spit* f (subs content 0 5)) (no-space))
+                                                  (apply spit* f content opts)))
+                                         bfs/atomic-write! (fn [path & args]
+                                                             (if (completion? path)
+                                                               (no-space)
+                                                               (apply atomic-write* path args)))]
+                             (install/install! cfg io pkg {:version "1.0.0"}))]
+    (is (some #(str/includes? % "No space left on device") warnings))
+    (is (not (fs/exists? target)))
+    (is (not (fs/exists? (at "bash" "tool") {:nofollow-links true})))
+    (install/install! cfg io pkg {:version "1.0.0"})
+    (is (= 2 @calls))
+    (is (= "complete -F _tool tool" (content "bash" "tool")))))
+
+(deftest switching-to-a-version-installed-without-activation-generates-its-completions
+  (let [cfg (config)
+        pkg (tool {:completions {:bash {:args ["completion" "bash"]}}})
+        io (serve (sorted-map "1.0.0" (release "1.0.0") "2.0.0" (release "2.0.0"))
+                  :run-hook (fn [_]
+                              {:exit 0 :out "complete -F _tool tool" :err ""}))]
+    (install/install! cfg io pkg {:version "1.0.0" :activate? false})
+    (install/install! cfg io pkg {:version "2.0.0"})
+    (is (fs/exists? (at "bash" "tool")))
+    (install/use! cfg io pkg "1.0.0")
+    (is (fs/exists? (at "bash" "tool")))
+    (is (= "complete -F _tool tool" (content "bash" "tool")))))
 
 (deftest warnings-show-in-the-report
   (is (str/includes? (report/render {:command "update"
@@ -311,7 +352,7 @@
   (let [io (serve (sorted-map "1.0.0" (release "1.0.0")))]
     (install/install! (desktop-config) io (tool desktop) {:version "1.0.0"})
     (is (fs/exists? (at "applications" "breto-tool.desktop")))
-    (install/use! (desktop-config :desktop-entries false) (tool desktop) "1.0.0")
+    (install/use! (desktop-config :desktop-entries false) {} (tool desktop) "1.0.0")
     (is (not (fs/exists? (at "applications" "breto-tool.desktop") {:nofollow-links true})))))
 
 (deftest an-entry-breto-did-not-link-is-left-alone

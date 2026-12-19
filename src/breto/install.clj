@@ -549,8 +549,10 @@
       (update-vals (installed-bin-paths config pkg artifact version) #(str (fs/path dir %))))))
 
 (defn use!
-  "Activates an already installed version that is not revoked."
-  [config pkg version]
+  "Activates an already installed version that is not revoked, generates
+  the completions its command prints that it lacks and links its man pages
+  and completions. Returns the warnings."
+  [config io pkg version]
   (package/revoked! pkg version)
   (let [pkg (package/at pkg version)
         artifact (package/artifact pkg {:tag (package/tag-of-version pkg version) :version version})
@@ -559,7 +561,7 @@
       (throw (ex-info (str (:name pkg) " " version " is not installed")
                       {:breto/problem :not-installed :package (:name pkg) :version version
                        :installed (mapv :version (store/versions config (:name pkg)))})))
-    (store/activate! config pkg bin-paths version)))
+    (into (vec (store/activate! config pkg bin-paths version)) (share! config io pkg version))))
 
 (defn retire!
   "Deactivates the active version of `pkg` when it is revoked: activates the
@@ -567,7 +569,7 @@
   every link into the package, so none of its commands runs. Returns
   {:version :reason :activated}, :activated nil without a replacement, or nil
   when the active version is not revoked."
-  [config pkg]
+  [config io pkg]
   (let [name (:name pkg)
         active (store/current-version config name)]
     (when-let [reason (package/revocation pkg active)]
@@ -578,6 +580,6 @@
                              (sort version/compare)
                              last)]
         (if replacement
-          (use! config pkg replacement)
+          (use! config io pkg replacement)
           (store/deactivate! config name (store/links-into config name (keys (:links pkg)))))
         {:version active :reason reason :activated replacement}))))

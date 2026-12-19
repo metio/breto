@@ -128,12 +128,12 @@
         io (serve-tool "1.0.0" "1.1.0")]
     (install/install! cfg io tool {:version "1.0.0"})
     (install/install! cfg io tool {})
-    (install/use! cfg tool "1.0.0")
+    (install/use! cfg {} tool "1.0.0")
     (is (= "1.0.0" (store/current-version cfg "tool")))
     (is (= "#!/bin/sh\necho 1.0.0\n" (slurp (str (fs/path (:bin-dir cfg) "tool")))))
     (testing "an unknown version is refused"
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not installed"
-                            (install/use! cfg tool "9.9.9"))))))
+                            (install/use! cfg {} tool "9.9.9"))))))
 
 (deftest several-links-share-one-binary
   (let [cfg (config)

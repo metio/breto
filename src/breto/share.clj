@@ -10,6 +10,7 @@
   so switching versions switches them too."
   (:require [babashka.fs :as fs]
             [breto.sealed :as sealed]
+            [briko.fs :as bfs]
             [clojure.string :as str]))
 
 (def shells #{:bash :zsh :fish})
@@ -214,7 +215,7 @@
                              (str/blank? out) "it printed nothing"
                              :else (sealed/writing! version-dir target
                                    #(do (fs/create-dirs (fs/parent target))
-                                        (spit (str target) out)
+                                        (bfs/atomic-write! (fs/absolutize target) out)
                                         nil))))
                          (catch Exception e (ex-message e)))]
          :when problem]
