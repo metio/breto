@@ -609,3 +609,17 @@
                      (install/install! cfg io tool {:version "1.0.0" :expect-sha256 good}))))
       (is (= "#!/bin/sh\necho 1.0.0\n" (slurp (str bin))))
       (is (sealed/sealed? (store/version-dir cfg "tool" "1.0.0"))))))
+
+(deftest gc-keeps-the-most-recently-installed-versions-after-activation-writes-into-an-older-one
+  ;; Activation writes .breto/ (desktop entries, completions) into the
+  ;; version it activates, which changes that directory's mtime.
+  (let [cfg (config)
+        io (serve-tool "1.0.0" "2.0.0" "3.0.0")]
+    (doseq [v ["1.0.0" "2.0.0" "3.0.0"]]
+      (install/install! cfg io tool {:version v :activate? false})
+      (Thread/sleep 20))
+    (let [old (store/version-dir cfg "tool" "1.0.0")
+          target (fs/path old ".breto" "completion")]
+      (sealed/writing! old target #(do (fs/create-dirs (fs/parent target)) (spit (str target) ""))))
+    (is (= ["3.0.0" "2.0.0" "1.0.0"] (map :version (store/versions cfg "tool"))))
+    (is (= ["1.0.0"] (store/gc-candidates (store/versions cfg "tool") "3.0.0" 2)))))
