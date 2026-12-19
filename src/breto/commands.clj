@@ -922,7 +922,7 @@
   [{:keys [config registry io] :as ctx}]
   (batch/run-batch io (vec (active-revoked ctx))
                    (fn [name]
-                     (let [{:keys [version reason activated]} (install/retire! config (get registry name))]
+                     (let [{:keys [version reason activated]} (install/retire! config io (get registry name))]
                        {:package name :version version :status :deactivated :reason reason :activated activated}))
                    (fn [_])))
 
@@ -1027,11 +1027,11 @@
 (defn use-version
   "Activates VERSION of PKG, or with --previous the newest installed version
   older than the active one."
-  [{:keys [config registry opts]} [name version]]
+  [{:keys [config registry opts io]} [name version]]
   (let [version (if (:previous opts) (when name (previous! config name)) version)]
     (when-not (and name version)
       (throw (ex-info "use needs a package and a version, or a package and --previous" {:breto/problem :usage})))
-    (let [warnings (install/use! config (registry/lookup registry name) version)]
+    (let [warnings (install/use! config io (registry/lookup registry name) version)]
       (println (str "[OK] " name " " version " active"))
       (doseq [warning warnings]
         (println (str "[WARN] " name ": " warning))))
@@ -1058,7 +1058,7 @@
   "Removes package `name` with every link into it, or only reports what it
   would remove on a dry run. A link a configured package owns blocks removal:
   deleting the directory would leave that command dangling."
-  [{:keys [config registry] :as ctx} name dry-run?]
+  [{:keys [config registry io] :as ctx} name dry-run?]
   (when-not (fs/directory? (store/package-dir config name))
     (throw (ex-info (str name " is not installed")
                     {:breto/problem :not-in-store :package name :store (:store config)
@@ -1153,7 +1153,7 @@
                                  (when retiring?
                                    (println (if dry-run?
                                               (str "would deactivate " name " " active ", which is revoked")
-                                              (report/deactivated-line (assoc (install/retire! config pkg) :package name)))))
+                                              (report/deactivated-line (assoc (install/retire! config io pkg) :package name)))))
                                  (doseq [version (distinct
                                                   (concat (filter #(and (package/revocation pkg %) (or retiring? (not= active %)))
                                                                   (map :version (store/versions config name)))
