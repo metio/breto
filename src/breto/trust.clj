@@ -7,8 +7,13 @@
   set variables, so a project takes effect only once the user has allowed
   its files with `breto allow`, as direnv asks with `direnv allow`. The
   decision covers the project's .breto.edn and .breto.local.edn, present
-  or not, and the group files its packages come from, with their content:
-  editing, adding or removing any of them asks again. Decisions live under
+  or not, and the group files its packages come from in the registry
+  directories the user configured, with their content: editing, adding or
+  removing any of them asks again. Group files of an installed registry
+  are left out: breto verified the release they belong to when it
+  installed it, and each update moves them to the directory of a new
+  release, so covering them would revoke every allowance on every
+  registry update. Decisions live under
   the XDG state directory, in breto/trust, through briko.trust."
   (:require [babashka.fs :as fs]
             [breto.project :as project]
@@ -34,8 +39,9 @@
   project files alone decide."
   [groups dir]
   (try
-    (drop (count (project/files dir))
-          (:files (project/load-project groups dir (constantly true))))
+    (let [sealed (set (mapcat :sealed-files (vals groups)))]
+      (remove sealed (drop (count (project/files dir))
+                           (:files (project/load-project groups dir (constantly true))))))
     (catch Exception _ [])))
 
 (defn files

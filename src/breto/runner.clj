@@ -154,7 +154,7 @@
                (let [config (:config ctx)
                      missing (remove #(remote/dir config %) remotes)
                      dirs (keep #(if (remote/remote? %) (remote/dir config %) %) entries)
-                     groups (groups/load-groups builtin dirs)
+                     groups (groups/load-groups builtin dirs (keep #(remote/dir config %) remotes))
                      names (map remote/package-name remotes)
                      expand #(cond-> % (seq remotes) (update :packages (fn [packages] (into (vec names) packages))))]
                  (when-not (needs-registries? command)

@@ -41,7 +41,8 @@
   "The groups of breto and of the :registries directories of `config`."
   [config]
   (groups/load-groups (catalog/builtin)
-                      (keep #(if (remote/remote? %) (remote/dir config %) %) (:registries config))))
+                      (keep #(if (remote/remote? %) (remote/dir config %) %) (:registries config))
+                      (keep #(when (remote/remote? %) (remote/dir config %)) (:registries config))))
 
 (defn env
   "What breto env answers for `opts` without the registry, printing it as
