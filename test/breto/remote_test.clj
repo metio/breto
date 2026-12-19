@@ -193,12 +193,8 @@
   (let [project (s/path "project")
         _ (fs/create-dirs project)
         _ (spit (str (fs/path project ".breto.edn")) (pr-str {:packages ["@lint"]}))
-        err (java.io.StringWriter.)
-        ;; the allowance before the registry was installed covers no group
-        ;; file, so the first env asks again once the registry brings one
-        first-code (binding [*err* err] (:code (breto! {} ["env" "--dir" project] (atom []))))
-        _ (is (= :breto/not-allowed first-code))
-        _ (is (str/includes? (str err) "changed since"))
+        ;; the allowance leaves out the group files of an installed
+        ;; registry, so installing it keeps the project allowed
         err (java.io.StringWriter.)
         {:keys [code out]} (binding [*err* err] (breto! {} ["env" "--dir" project] (atom [])))]
     (is (= 0 code) (str out err))
