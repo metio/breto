@@ -3,7 +3,8 @@
 
 (ns breto.signature
   "Sigstore signatures, checked with cosign verify-blob against the identity
-  and OIDC issuer the definition expects. A checksum only shows the download
+  and OIDC issuer the definition expects, and the repository whose workflow
+  run signed when the definition names one. A checksum only shows the download
   is what the release lists; a signature shows who built the release."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]))
@@ -25,14 +26,24 @@
   [pkg]
   (contains? (:bins pkg) "cosign"))
 
+(defn repository-valid?
+  "Whether `v` names a GitHub repository as OWNER/NAME. cosign treats an empty
+  workflow repository as no check at all, so anything else is refused."
+  [v]
+  (boolean (and (string? v) (re-matches #"[A-Za-z0-9-]+/[A-Za-z0-9._-]+" v))))
+
 (defn command
-  "The cosign command verifying `file` against `bundle` for `signature`."
-  [cosign {:keys [identity identity-regexp issuer]} file bundle]
+  "The cosign command verifying `file` against `bundle` for `signature`. A
+  :repository also requires the certificate's workflow-repository extension
+  to name it, which binds a shared reusable workflow to its caller."
+  [cosign {:keys [identity identity-regexp issuer repository]} file bundle]
   (concat [cosign "verify-blob" "--bundle" (str bundle)]
           (if identity
             ["--certificate-identity" identity]
             ["--certificate-identity-regexp" identity-regexp])
-          ["--certificate-oidc-issuer" issuer (str file)]))
+          ["--certificate-oidc-issuer" issuer]
+          (when repository ["--certificate-github-workflow-repository" repository])
+          [(str file)]))
 
 (defn verify!
   "Throws unless cosign accepts `bundle` as the signature of `file`. `run`
@@ -48,4 +59,4 @@
       (throw (ex-info (str "the signature of " (:signed context) " does not verify")
                       (assoc context :breto/problem :signature-invalid :exit exit
                              :stderr (str/trim (or err "")) :identity (or (:identity signature) (:identity-regexp signature))
-                             :issuer (:issuer signature)))))))
+                             :issuer (:issuer signature) :repository (:repository signature)))))))
