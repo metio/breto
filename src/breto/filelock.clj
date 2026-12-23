@@ -52,12 +52,34 @@
 (defn- own-pid []
   (str (.pid (java.lang.ProcessHandle/current))))
 
+(defn- open
+  "A channel of the lock file of `dir`, or nil when `dir` does not exist."
+  [dir]
+  (try (channel dir) (catch java.nio.file.NoSuchFileException _ nil)))
+
+(defn- probe
+  "Whether the lock file of `dir` is still the file this process locked: an
+  open channel of it that must stay open while the lock is held, or nil when
+  the path names another file or nothing. The JVM tracks file locks by file,
+  so locking a second channel of the locked file fails with an
+  OverlappingFileLockException, an IllegalStateException.
+  Closing any channel of a file releases this process's lock on it, which is
+  why the probe stays open until the lock is released."
+  [dir]
+  (when-let [p (open dir)]
+    (if (try (some-> (.tryLock p) .release) false
+             (catch IllegalStateException _ true))
+      p
+      (do (.close p) nil))))
+
 (defn with-lock
   "Runs `f` holding the lock of `dir`, creating the directory. When another
   process holds it, `on-wait` is called with that process's id first and `f`
   runs once the lock is free. Another thread of this process holding it is
   waited for the same way, with this process's id. `f` must not take the
-  same lock again."
+  same lock again. `f` may delete `dir` with its lock file: a run waiting on
+  that file then takes the lock of the directory made anew, so two runs never
+  hold the lock of one path at once."
   [dir on-wait f]
   (fs/create-dirs dir)
   (let [local (process-lock dir)]
@@ -65,10 +87,42 @@
       (on-wait (own-pid))
       (.lock local))
     (try
-      (with-open [ch (channel dir)]
-        (when-not (try-lock ch)
-          (on-wait (try (str/trim (slurp (str (fs/path dir holder-file)))) (catch Exception _ "unknown")))
-          (.lock ch))
-        (spit (str (fs/path dir holder-file)) (own-pid))
-        (f))
+      (let [[ch p] (loop [said? false]
+                     (fs/create-dirs dir)
+                     (if-let [ch (open dir)]
+                       (let [free? (try-lock ch)]
+                         (when-not (or free? said?)
+                           (on-wait (try (str/trim (slurp (str (fs/path dir holder-file)))) (catch Exception _ "unknown"))))
+                         (when-not free? (.lock ch))
+                         (if-let [p (probe dir)]
+                           [ch p]
+                           (do (.close ch) (recur (or said? (not free?))))))
+                       (recur said?)))]
+        (try
+          (spit (str (fs/path dir holder-file)) (own-pid))
+          (f)
+          (finally (.close p) (.close ch))))
       (finally (.unlock local)))))
+
+(defn when-free
+  "Runs `f` holding the lock of `dir` when neither another process nor
+  another thread of this one holds it, without waiting, and returns its
+  value; ::held when one does and ::gone when `dir` does not exist. It never
+  creates `dir`, and makes the lock file of a directory that has none."
+  [dir f]
+  (let [local (process-lock dir)]
+    (if-not (.tryLock local)
+      ::held
+      (try
+        (loop []
+          (if-let [ch (when (fs/directory? dir) (open dir))]
+            (if-not (try-lock ch)
+              (do (.close ch) ::held)
+              (if-let [p (probe dir)]
+                (try
+                  (spit (str (fs/path dir holder-file)) (own-pid))
+                  (f)
+                  (finally (.close p) (.close ch)))
+                (do (.close ch) (recur))))
+            ::gone))
+        (finally (.unlock local))))))

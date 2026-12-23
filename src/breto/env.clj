@@ -37,8 +37,8 @@
   `project-dir`, so runs that link the same project, such as several tools
   started at once in a fresh checkout, take turns: what one run links and the
   stamp it writes describe the same project files, and no run removes a file
-  another is still writing. Linking takes moments, so a run waits for the lock
-  without saying so."
+  another is still writing, and gc removes no environment a run is linking.
+  Linking takes moments, so a run waits for the lock without saying so."
   [config project-dir f]
   (filelock/with-lock (env-dir config project-dir) (fn [_]) f))
 
@@ -111,6 +111,21 @@
   [config project-dir scripts]
   (write-scripts! config project-dir "tools" scripts))
 
+(defn record!
+  "Records in the environment of `project-dir` which project it belongs to,
+  making the directory. The caller holds the environment's lock."
+  [config project-dir]
+  (let [dir (env-dir config project-dir)]
+    (fs/create-dirs dir)
+    (bfs/atomic-write! (str (fs/path dir "project")) (project-path project-dir) {:fsync? false})))
+
+(defn recorded?
+  "Whether the environment of `project-dir` records that project."
+  [config project-dir]
+  (let [record (fs/path (env-dir config project-dir) "project")]
+    (and (fs/regular-file? record)
+         (= (project-path project-dir) (str/trim (slurp (str record)))))))
+
 (defn link!
   "Makes the bin directory of `project-dir` hold exactly `links`, link name ->
   target, its homes directory exactly `homes`, package -> version directory,
@@ -121,8 +136,7 @@
   ([config project-dir links homes]
    (let [dir (env-dir config project-dir)
          bin (fs/path dir "bin")]
-     (fs/create-dirs dir)
-     (spit (str (fs/path dir "project")) (project-path project-dir))
+     (record! config project-dir)
      (hold-exactly! (homes-dir config project-dir) homes)
      (hold-exactly! bin links)
      (fs/set-last-modified-time bin (java.nio.file.attribute.FileTime/from (java.time.Instant/now)))
@@ -259,18 +273,40 @@
          "export PATH=" (shell/quote-sh (str path)) "\n"
          "unset BRETO_ENV_VARS BRETO_PROJECT BRETO_ENV_BIN BRETO_ENV_FILES")))
 
+(defn environment
+  "The environment directory `dir`: {:dir :project :bin}, :project nil when
+  its record is missing."
+  [dir]
+  (let [record (fs/path dir "project")]
+    {:dir (str dir)
+     :project (try (when (fs/regular-file? record) (str/trim (slurp (str record))))
+                   (catch java.io.FileNotFoundException _ nil))
+     :bin (str (fs/path dir "bin"))}))
+
 (defn environments
   "Every project bin directory: {:dir :project :bin}, :project nil when its
   record is missing."
   [{:keys [env-dir]}]
   (if (and env-dir (fs/directory? env-dir))
     (for [dir (sort (fs/list-dir env-dir))
-          :when (fs/directory? dir)
-          :let [record (fs/path dir "project")]]
-      {:dir (str dir)
-       :project (when (fs/regular-file? record) (str/trim (slurp (str record))))
-       :bin (str (fs/path dir "bin"))})
+          :when (fs/directory? dir)]
+      (environment dir))
     []))
+
+(defn remove-if!
+  "Removes the environment directory `dir` when `reason`, a function of the
+  environment read again holding its lock, gives a reason, and returns it;
+  nil when there is none or `dir` is gone, and ::held while another run holds
+  the lock, which gc never waits for. With `dry-run?` nothing is removed."
+  [dir reason dry-run?]
+  (let [result (filelock/when-free dir
+                                   (fn []
+                                     (when-let [why (reason (environment dir))]
+                                       (when-not dry-run? (fs/delete-tree dir))
+                                       why)))]
+    (cond (= ::filelock/held result) ::held
+          (= ::filelock/gone result) nil
+          :else result)))
 
 (defn stale?
   "Whether the project of an environment no longer has a project file."

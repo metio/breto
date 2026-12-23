@@ -498,6 +498,40 @@
   (fn [_ version] (cond-> {:version version :activate? false :verify? (:verify opts true)}
                     version (assoc ::pinned true))))
 
+(defn- installing-for
+  "Installs `specs`, versions `proj` needs, reporting on stderr; 0 when there
+  are none."
+  [{:keys [opts] :as ctx} command proj specs]
+  (if (seq specs)
+    (binding [*out* *err*]
+      (installing ctx command (vec specs) (project-install opts) (:specs proj)))
+    0))
+
+(defn- recording-project!
+  "Records the project `proj`, which its environment does not name yet, and
+  installs what `missing`, a function of the store, gives, all under the
+  store lock: gc and sync hold that lock for their whole run, so they either
+  finish before the record or count what the project files declare, and
+  remove nothing this run installs or finds installed before linking it. The
+  lock order is store, then environment. --no-install and --no-wait never
+  wait for the store lock: while another run holds it the record is written
+  without it."
+  [{:keys [config opts] :as ctx} command proj missing]
+  (let [dir (:dir proj)
+        record! #(env/with-lock config dir (fn [] (env/record! config dir)))
+        recorded-installing #(do (record!) (installing-for ctx command proj (missing)))]
+    (if (or (false? (:install opts)) (false? (:wait opts)))
+      (let [result (try (store/with-store-lock config
+                          (fn [_] (throw (ex-info "the store is busy" {::store-busy true})))
+                          recorded-installing)
+                        (catch clojure.lang.ExceptionInfo e
+                          (if (::store-busy (ex-data e)) ::store-busy (throw e))))]
+        (if (= ::store-busy result)
+          (do (record!)
+              (if (missing) (with-store-lock ctx #(installing-for ctx command proj (missing))) 0))
+          result))
+      (with-store-lock ctx recorded-installing))))
+
 (defn- prepared-project!
   "The project at or above --dir with its bin directory linked: the project
   with :bin, :vars and :code 0, after installing the versions it needs that
@@ -519,16 +553,16 @@
      (if (not= :allowed decided)
        {:dir dir :verdict decided}
        (let [_ (binding [*out* *err*] (run! #(println (str "[WARN] " %)) warnings))
-             missing (for [[spec targets] (project-targets config registry proj)
-                           :when (nil? targets)]
-                       spec)
-             _ (when (and (seq missing) (false? (:install opts)))
-                 (throw (ex-info (str "the project needs " (str/join ", " missing) ", which " (if (= 1 (count missing)) "is" "are") " not installed")
-                                 {:breto/problem :env-missing :missing (vec missing) :project dir})))
-             code (if (seq missing)
-                    (binding [*out* *err*]
-                      (with-store-lock ctx #(installing ctx command (vec missing) (project-install opts) (:specs proj))))
-                    0)]
+             missing #(seq (for [[spec targets] (project-targets config registry proj)
+                                 :when (nil? targets)]
+                             spec))
+             missing-now (missing)
+             _ (when (and missing-now (false? (:install opts)))
+                 (throw (ex-info (str "the project needs " (str/join ", " missing-now) ", which " (if (= 1 (count missing-now)) "is" "are") " not installed")
+                                 {:breto/problem :env-missing :missing (vec missing-now) :project dir})))
+             code (cond (not (env/recorded? config dir)) (recording-project! ctx command proj missing)
+                        missing-now (with-store-lock ctx #(installing-for ctx command proj missing-now))
+                        :else 0)]
          (if (pos? code)
            (assoc proj :code code)
            (let [{:keys [vars bin warnings]} (link-project! ctx proj)]
@@ -1112,6 +1146,13 @@
   (when (seq problems)
     (println (str "[WARN] not every project could be read, so " action " no package this run"))))
 
+(defn- environment-reason
+  "Why gc removes the environment `e`, or nil when it keeps it."
+  [config {:keys [project] :as e}]
+  (cond (nil? project) "which records no project"
+        (env/stale? e) (str "which has no " project/file-name " or " project/local-file-name " any more")
+        (env/superseded? config e) (str "which the environment of " (env/project-path project) " replaces")))
+
 (defn gc
   "Deletes leftovers and all but the --keep most recent versions of each
   package, never the active one nor one a project uses, and every revoked
@@ -1134,13 +1175,12 @@
                         (store/prune-candidates (store/installed-packages config) (:packages config))))
         _ (when (empty? args)
             (doseq [{:keys [dir project] :as e} (env/environments config)
-                    :let [reason (cond (env/stale? e)
-                                       (str "which has no " project/file-name " or " project/local-file-name " any more")
-                                       (env/superseded? config e)
-                                       (str "which the environment of " (env/project-path project) " replaces"))]
+                    :when (environment-reason config e)
+                    :let [reason (env/remove-if! dir #(environment-reason config %) dry-run?)]
                     :when reason]
-              (when-not dry-run? (fs/delete-tree dir))
-              (println (str (if dry-run? "would remove " "[OK] removed ") "the links of " (or project dir) ", " reason))))
+              (println (if (= ::env/held reason)
+                         (str "kept the links of " (or project dir) ", which another breto run is using")
+                         (str (if dry-run? "would remove " "[OK] removed ") "the links of " (or project dir) ", " reason)))))
         pruned (batch/run-batch io prune #(uninstall-one ctx % dry-run?) (fn [_]))
         failures (for [name (if (seq args) (targets ctx args) (remove (set prune) (store/installed-packages config)))
                        :let [pkg (get registry name)
