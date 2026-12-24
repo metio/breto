@@ -204,6 +204,16 @@
                                     :signature (assoc sig :of {:file "../tool"})})
                 (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e))))))))
 
+(deftest a-signature-repository-is-owner-and-name
+  (let [sig {:bundle "b" :identity "me" :issuer "iss"}
+        normalize (fn [signature] (try (s/normalize {:name "tool" :source {:github "a/tool"} :asset "tool" :signature signature})
+                                       (catch clojure.lang.ExceptionInfo e (:breto/problem (ex-data e)))))]
+    (doseq [v ["" "  " "acme" "acme/tool/x" "https://github.com/acme/tool" 42 nil]]
+      (is (= :invalid-package (normalize (assoc sig :repository v))) (pr-str v)))
+    (doseq [v ["acme/tool" "docker/github-builder"]]
+      (is (map? (normalize (assoc sig :repository v))) v))
+    (is (= :invalid-package (normalize {:openpgp {:fingerprint "F" :key "K"} :bundle "b" :repository "a/b"})))))
+
 (deftest json-checksums-render-their-path
   (let [pkg (s/normalize {:name "zig" :source {:text "https://ziglang.org/download/index.json" :match "x"}
                                 :tag-prefix "" :asset "zig-{version}.tar.xz" :url "https://ziglang.org/download/{version}/{asset}"

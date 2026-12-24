@@ -12,6 +12,7 @@
   reads the registry from the active version, so every command but install,
   update and sync works offline."
   (:require [breto.platform :as platform]
+            [breto.signature :as sig]
             [breto.store :as store]
             [clojure.string :as str])
   (:import (java.net URLEncoder)))
@@ -70,10 +71,12 @@
     (nil? signature) nil
     (false? signature) nil
     (not (map? signature)) ":signature maps :identity or :identity-regexp and :issuer to the signing certificate, or is false"
-    (seq (remove #{:identity :identity-regexp :issuer} (keys signature)))
-    ":signature has only :identity, :identity-regexp and :issuer"
+    (seq (remove #{:identity :identity-regexp :issuer :repository} (keys signature)))
+    ":signature has only :identity, :identity-regexp, :issuer and :repository"
     (not (every? string? (vals signature))) ":signature values are strings"
-    (and (:identity signature) (:identity-regexp signature)) ":signature has :identity or :identity-regexp, not both"))
+    (and (:identity signature) (:identity-regexp signature)) ":signature has :identity or :identity-regexp, not both"
+    (and (contains? signature :repository) (not (sig/repository-valid? (:repository signature))))
+    ":signature :repository is the GitHub repository whose workflow run signed, as OWNER/NAME"))
 
 (defn problems
   "What is wrong with the published registry entry `entry`."

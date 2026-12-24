@@ -128,6 +128,14 @@
   (is (seq (remote/problems {:github "acme/toolchains" :url "x"})))
   (is (seq (remote/problems {:github "acme/toolchains" :signature {:identity 1}}))))
 
+(deftest a-registry-signature-can-require-the-repository
+  (let [signature {:identity-regexp "^https://ci/" :issuer "https://ci" :repository "acme/defs"}]
+    (is (empty? (remote/problems {:forgejo "codeberg.org/acme/defs" :signature signature})))
+    (is (seq (remote/problems {:forgejo "codeberg.org/acme/defs" :signature (assoc signature :repository "")}))))
+  (let [d (remote/definition {:github "acme/defs" :signature {:repository "acme/defs"}})]
+    (is (= "https://github.com/acme/defs/.github/workflows/release.yml@refs/heads/main" (get-in d [:signature :identity])))
+    (is (= "acme/defs" (get-in d [:signature :repository])))))
+
 (deftest update-installs-the-registry-before-the-groups-it-publishes
   (let [calls (atom [])
         {:keys [code out]} (breto! {:packages ["@lint"]} ["update"] calls)]

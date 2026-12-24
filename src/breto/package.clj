@@ -10,6 +10,7 @@
             [breto.npm :as npm]
             [breto.openpgp :as openpgp]
             [breto.platform :as platform]
+            [breto.signature :as signature]
             [breto.template :as template]
             [breto.texlive :as texlive]
             [briko.version :as version]
@@ -466,6 +467,11 @@
                      (or (string? identity) (string? identity-regexp))
                      (signed-part-valid? pkg of)))))
     (conj ":signature needs :bundle, :issuer and :identity or :identity-regexp; :of is :asset, :checksum, which needs :checksum, or {:file path} inside an archive asset")
+
+    (and (map? (:signature pkg)) (not (get-in pkg [:signature :openpgp]))
+         (contains? (:signature pkg) :repository)
+         (not (signature/repository-valid? (get-in pkg [:signature :repository]))))
+    (conj ":signature :repository is the GitHub repository whose workflow run signed, as OWNER/NAME")
 
     (get-in pkg [:signature :openpgp])
     (into (openpgp-problems pkg))))

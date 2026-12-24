@@ -702,15 +702,18 @@
    :advice ["Correct :bundle in the definition if upstream renamed it."
             "If upstream stopped signing, or started later, scope :signature with a :history entry."]})
 
-(defn- explain-sigstore-invalid [signed bundle-url identity issuer stderr]
+(defn- explain-sigstore-invalid [signed bundle-url identity issuer repository stderr]
   {:summary (str "The sigstore signature of " signed " does not verify.")
    :facts (cond-> [(str "Bundle: " bundle-url) (str "Expected signer: " identity " via " issuer)]
+            repository (conj (str "Expected workflow repository: " repository))
             (not (str/blank? stderr)) (conj (str "cosign: " stderr)))
-   :advice ["If cosign names another signer, upstream changed its release workflow; compare with the project's documentation before changing :identity."
-            "A signature that verifies for nobody means the download or the bundle was altered: do not install it."
-            "Do not bypass this with --no-verify unless upstream confirms the change."]})
+   :advice (into (cond-> []
+                   repository (conj "A signature by the expected workflow but run from another repository means some other repository that calls the shared workflow signed it: do not install it."))
+                 ["If cosign names another signer, upstream changed its release workflow; compare with the project's documentation before changing :identity."
+                  "A signature that verifies for nobody means the download or the bundle was altered: do not install it."
+                  "Do not bypass this with --no-verify unless upstream confirms the change."])})
 
-(defmethod explain :signature-invalid [{:keys [signed bundle-url identity issuer stderr fingerprint reasons wrong-key]} _]
+(defmethod explain :signature-invalid [{:keys [signed bundle-url identity issuer repository stderr fingerprint reasons wrong-key]} _]
   (if fingerprint
     {:summary (str "The OpenPGP signature of " signed " does not verify against the pinned key " fingerprint ".")
      :facts (cond-> (mapv #(str "Reason: " %) reasons)
@@ -719,7 +722,7 @@
                wrong-key (conj "A signature by another key means upstream changed its signing key, or somebody else signed: confirm a new key from upstream's own announcement before changing :fingerprint and :key.")
                true (into ["A signature that does not match means the download or the signature was altered, or the mirror serves a broken copy: do not install it; try again later or another mirror."
                            "Do not bypass this with --no-verify unless upstream confirms the change."]))}
-    (explain-sigstore-invalid signed bundle-url identity issuer stderr)))
+    (explain-sigstore-invalid signed bundle-url identity issuer repository stderr)))
 
 (defmethod explain :unsafe-name [{:keys [kind value]} _]
   {:summary (str "The " (name kind) " " (pr-str value) " cannot name a directory in the store.")

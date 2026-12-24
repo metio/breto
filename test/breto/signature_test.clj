@@ -5,6 +5,8 @@
   (:require [babashka.fs :as fs]
             [babashka.process]
             [breto.diagnose :as diagnose]
+            [breto.package :as package]
+            [breto.platform :as platform]
             [breto.signature :as signature]
             [breto.support :as s]
             [cheshire.core :as json]
@@ -63,7 +65,35 @@
   (is (= ["/opt/cosign" "verify-blob" "--bundle" "b.json" "--certificate-identity-regexp" "^https://github.com/acme/"
           "--certificate-oidc-issuer" "https://issuer" "file"]
          (vec (signature/command "/opt/cosign" {:identity-regexp "^https://github.com/acme/" :issuer "https://issuer"}
+                                 "file" "b.json"))))
+  (is (= ["cosign" "verify-blob" "--bundle" "b.json" "--certificate-identity" "me"
+          "--certificate-oidc-issuer" "https://issuer" "--certificate-github-workflow-repository" "acme/tool" "file"]
+         (vec (signature/command "cosign" {:identity "me" :issuer "https://issuer" :repository "acme/tool"}
                                  "file" "b.json")))))
+
+(deftest a-required-repository-reaches-cosign
+  (let [calls (atom [])
+        {:keys [code out]} (install {:signature (assoc sig :repository "acme/tool")} (cosign calls {:exit 0 :out "" :err "Verified OK"}))]
+    (is (= 0 code) out)
+    (is (= 1 (count @calls)))
+    (let [cmd (first @calls)]
+      (is (= "acme/tool" (second (drop-while #(not= "--certificate-github-workflow-repository" %) cmd))))
+      (is (str/ends-with? (last cmd) "/tool")))))
+
+(deftest a-repository-mismatch-installs-nothing-and-names-the-repository
+  (let [{:keys [code out]} (install {:signature (assoc sig :repository "acme/caller")}
+                                    (cosign (atom []) {:exit 1 :out "" :err "expected GitHub Workflow Repository not found"}))]
+    (is (= 1 code))
+    (is (str/includes? out "does not verify"))
+    (is (str/includes? out "Expected workflow repository: acme/caller"))
+    (is (not (fs/exists? (s/path "bin" "tool"))))))
+
+(deftest a-platform-signature-carries-its-repository
+  (let [platform (platform/detect)
+        pkg (package/normalize {:name "tool" :source {:github "acme/tool"} :bins {"tool" "tool"}
+                                :platforms {platform {:asset "tool" :signature (assoc sig :repository "acme/tool")}}}
+                               platform)]
+    (is (= "acme/tool" (get-in (package/artifact pkg {:tag "v1.2.3" :version "1.2.3"}) [:signature :repository])))))
 
 (deftest a-verified-signature-is-reported
   (let [calls (atom [])
@@ -220,4 +250,10 @@
                                            :identity "me" :issuer "iss" :stderr "mismatch"})
                              {})]
     (is (some #(str/includes? % "me via iss") (:facts d)))
-    (is (some #(str/includes? % "cosign: mismatch") (:facts d)))))
+    (is (some #(str/includes? % "cosign: mismatch") (:facts d)))
+    (is (not-any? #(str/includes? % "another repository") (:advice d))))
+  (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :signature-invalid :signed "tool" :bundle-url "u"
+                                           :identity "me" :issuer "iss" :repository "acme/tool" :stderr "mismatch"})
+                             {})]
+    (is (some #(str/includes? % "acme/tool") (:facts d)))
+    (is (some #(str/includes? % "another repository") (:advice d)))))
