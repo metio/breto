@@ -283,13 +283,29 @@
                    (catch java.io.FileNotFoundException _ nil))
      :bin (str (fs/path dir "bin"))}))
 
+(def ^:private removed-prefix
+  "Starts the name an environment gets while it is deleted, which is no hash
+  of a project path."
+  ".removed-")
+
+(defn- removed? [dir]
+  (str/starts-with? (str (fs/file-name dir)) removed-prefix))
+
+(defn leftovers
+  "What removals that were interrupted left of environments. The caller holds
+  the store lock, under which environments are removed."
+  [{:keys [env-dir]}]
+  (if (and env-dir (fs/directory? env-dir))
+    (map str (sort (filter removed? (fs/list-dir env-dir))))
+    []))
+
 (defn environments
   "Every project bin directory: {:dir :project :bin}, :project nil when its
   record is missing."
   [{:keys [env-dir]}]
   (if (and env-dir (fs/directory? env-dir))
     (for [dir (sort (fs/list-dir env-dir))
-          :when (fs/directory? dir)]
+          :when (and (fs/directory? dir) (not (removed? dir)))]
       (environment dir))
     []))
 
@@ -297,16 +313,25 @@
   "Removes the environment directory `dir` when `reason`, a function of the
   environment read again holding its lock, gives a reason, and returns it;
   nil when there is none or `dir` is gone, and ::held while another run holds
-  the lock, which gc never waits for. With `dry-run?` nothing is removed."
+  the lock, which gc never waits for. The directory is renamed before it is
+  deleted, so a run linking the project meanwhile makes a new one and loses
+  nothing to the deletion. With `dry-run?` the reason is given without taking
+  the lock, and nothing is written."
   [dir reason dry-run?]
-  (let [result (filelock/when-free dir
-                                   (fn []
-                                     (when-let [why (reason (environment dir))]
-                                       (when-not dry-run? (fs/delete-tree dir))
-                                       why)))]
-    (cond (= ::filelock/held result) ::held
-          (= ::filelock/gone result) nil
-          :else result)))
+  (if dry-run?
+    (reason (environment dir))
+    (let [result (filelock/when-free
+                  dir
+                  (fn []
+                    (when-let [why (reason (environment dir))]
+                      (let [removed (fs/path (fs/parent dir) (str removed-prefix (random-uuid)))]
+                        (fs/move dir removed {:atomic-move true})
+                        (fs/delete-tree removed))
+                      why)))]
+      (case result
+        ::filelock/held ::held
+        ::filelock/gone nil
+        result))))
 
 (defn stale?
   "Whether the project of an environment no longer has a project file."

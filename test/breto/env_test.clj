@@ -11,6 +11,7 @@
             [breto.main :as main]
             [breto.project :as project]
             [breto.projects :as projects]
+            [breto.sealed :as sealed]
             [breto.store :as store]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
@@ -678,3 +679,88 @@
         (let [{:keys [out]} (s/breto! cfg ["gc"] {:io io})]
           (is (not (fs/exists? orphan)) out)
           (is (str/includes? out (str "removed the links of " orphan ", which records no project")) out))))))
+
+(deftest an-environment-made-while-gc-deletes-the-old-one-stays
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        dir (str (env/env-dir cfg (path "app")))
+        delete-tree fs/delete-tree
+        linking (atom nil)]
+    (fs/create-dirs (path "app"))
+    (env/with-lock cfg (path "app") #(env/record! cfg (path "app")))
+    (with-redefs [fs/delete-tree
+                  (fn [root & more]
+                    ;; the lock file goes first, then another process links
+                    ;; the project before the rest is deleted
+                    (when (and (nil? @linking) (fs/exists? (fs/path root "project")))
+                      (fs/delete (fs/path root ".lock"))
+                      (reset! linking
+                              (:exit @(process/process
+                                       {:err :inherit} "bb" "-cp" (s/absolute-classpath) "-e"
+                                       (str "(require '[breto.env :as env])"
+                                            "(let [cfg " (pr-str {:env-dir (path "envs")}) " app " (pr-str (path "app")) "]"
+                                            "  (env/with-lock cfg app #(env/record! cfg app)))")))))
+                    (apply delete-tree root more))]
+      (let [{:keys [code out]} (s/breto! cfg ["gc"] {:io io})]
+        (is (= 0 code) out)
+        (is (str/includes? out "removed the links of") out)))
+    (is (= 0 @linking) "the other process linked the project")
+    (is (env/recorded? cfg (path "app")))
+    (is (= [dir] (map str (fs/list-dir (path "envs")))) "nothing else is left")))
+
+(deftest gc-goes-on-after-an-environment-it-cannot-remove
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        delete-tree fs/delete-tree
+        failed (atom false)]
+    (doseq [orphan ["a" "b"]] (fs/create-dirs (path "envs" orphan)))
+    (with-redefs [fs/delete-tree (fn [root & more]
+                                   (if (compare-and-set! failed false true)
+                                     (throw (java.nio.file.DirectoryNotEmptyException. (str root)))
+                                     (apply delete-tree root more)))]
+      (let [{:keys [code out]} (s/breto! cfg ["gc"] {:io io})]
+        (is (= 1 code) out)
+        (is (str/includes? out (str "[ERROR] could not remove the links of " (path "envs" "a"))) out)
+        (is (str/includes? out (str "[OK] removed the links of " (path "envs" "b"))) out)))
+    (is (= 1 (count (fs/list-dir (path "envs")))))
+    (is (empty? (env/environments cfg)) "what the failed removal left is no environment")
+    (testing "the next gc removes what the failed removal left"
+      (let [{:keys [code out]} (s/breto! cfg ["gc"] {:io io})]
+        (is (= 0 code) out))
+      (is (empty? (fs/list-dir (path "envs")))))))
+
+(deftest a-dry-gc-writes-nothing-into-an-environment
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        orphan (path "envs" "0123456789abcdef")]
+    (fs/create-dirs orphan)
+    (let [{:keys [out]} (s/breto! cfg ["gc" "--dry-run"] {:io io})]
+      (is (str/includes? out (str "would remove the links of " orphan ", which records no project")) out))
+    (is (fs/directory? orphan))
+    (is (empty? (fs/list-dir orphan)))))
+
+(deftest no-install-names-a-package-that-went-missing-before-the-record
+  (doseq [busy? [false true]]
+    (let [io (world)
+          cfg (assoc config :env-dir (path "envs"))
+          app (str "app-" busy?)
+          release (promise)
+          held (promise)
+          record! env/record!]
+      (s/breto! cfg ["install" "beta"] {:io io})
+      (project! app ["beta"])
+      (let [holder (when busy?
+                     (future (store/with-store-lock {:store (path "store")} (fn [_])
+                               #(do (deliver held true) @release))))]
+        (when busy? @held)
+        (with-redefs [env/record! (fn [& args]
+                                    (sealed/delete-tree! (path "store" "beta"))
+                                    (apply record! args))]
+          (let [run (future (try (env! io app "--no-install") (catch clojure.lang.ExceptionInfo e (ex-data e))))
+                result (deref run 5000 ::waited)]
+            (deliver release true)
+            (deref run 10000 nil)
+            (is (= :env-missing (:breto/problem result)) (pr-str busy? result))
+            (is (= ["beta"] (:missing result)))))
+        (some-> holder deref)
+        (is (not (fs/exists? (path "store" "beta"))) "nothing is installed")))))

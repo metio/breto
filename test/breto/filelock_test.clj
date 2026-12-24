@@ -65,3 +65,32 @@
       (is (= :ran (filelock/with-lock dir (fn [_]) (constantly :ran)))))
     (testing "the lock file exists once the directory was made again"
       (is (fs/exists? (fs/path dir filelock/lock-file))))))
+
+(defn- channels-left-open
+  "Runs `f`, which may throw, and returns how many of the lock file channels
+  it opened are still open. `open-nth`, a function of how many were opened
+  before, may throw in place of opening one."
+  [open-nth f]
+  (let [v #'filelock/channel
+        channel @v
+        opened (atom [])]
+    (with-redefs-fn {v (fn [dir]
+                         (open-nth (count @opened))
+                         (let [ch (channel dir)] (swap! opened conj ch) ch))}
+      #(try (f) (catch java.io.IOException _ nil)))
+    (is (seq @opened))
+    (count (filter (fn [ch] (.isOpen ch)) @opened))))
+
+(deftest a-lock-that-is-not-taken-leaves-no-channel-open
+  (let [dir (path "locked")
+        failing-probe #(when (= 1 %) (throw (java.io.IOException. "too many open files")))]
+    (fs/create-dirs dir)
+    (testing "the probe cannot open the lock file"
+      (is (= 0 (channels-left-open failing-probe #(filelock/with-lock dir (fn [_]) (constantly :ran)))))
+      (is (= 0 (channels-left-open failing-probe #(filelock/when-free dir (constantly :ran))))))
+    (testing "on-wait gives up"
+      (with-open [_ (filelock/hold! dir)]
+        (is (= 0 (channels-left-open (fn [_]) #(filelock/with-lock dir (fn [_] (throw (java.io.IOException. "busy")))
+                                                 (constantly :ran)))))))
+    (testing "the lock is free again afterwards"
+      (is (= :ran (filelock/when-free dir (constantly :ran)))))))
