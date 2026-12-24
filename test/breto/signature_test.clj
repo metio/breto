@@ -81,11 +81,11 @@
       (is (str/ends-with? (last cmd) "/tool")))))
 
 (deftest a-repository-mismatch-installs-nothing-and-names-the-repository
-  (let [{:keys [code out]} (install {:signature (assoc sig :repository "acme/tool")}
+  (let [{:keys [code out]} (install {:signature (assoc sig :repository "acme/caller")}
                                     (cosign (atom []) {:exit 1 :out "" :err "expected GitHub Workflow Repository not found"}))]
     (is (= 1 code))
     (is (str/includes? out "does not verify"))
-    (is (str/includes? out "acme/tool"))
+    (is (str/includes? out "Expected workflow repository: acme/caller"))
     (is (not (fs/exists? (s/path "bin" "tool"))))))
 
 (deftest a-platform-signature-carries-its-repository
