@@ -525,9 +525,10 @@
   (let [dir (:dir proj)
         install? (not (false? (:install opts)))
         record! #(env/with-lock config dir (fn [] (env/record! config dir)))
-        settle! #(let [specs (missing)]
-                   (when (and specs (not install?)) (env-missing! dir specs))
-                   (installing-for ctx command proj specs))]
+        still-missing #(let [specs (missing)]
+                         (when (and specs (not install?)) (env-missing! dir specs))
+                         specs)
+        settle! #(installing-for ctx command proj (still-missing))]
     (if (and install? (not (false? (:wait opts))))
       (with-store-lock ctx #(do (record!) (settle!)))
       (let [result (try (store/with-store-lock config
@@ -536,8 +537,8 @@
                         (catch clojure.lang.ExceptionInfo e
                           (if (::store-busy (ex-data e)) ::store-busy (throw e))))]
         (cond (not= ::store-busy result) result
-              (do (record!) (and install? (missing))) (with-store-lock ctx settle!)
-              :else (settle!))))))
+              (do (record!) (still-missing)) (with-store-lock ctx settle!)
+              :else 0)))))
 
 (defn- prepared-project!
   "The project at or above --dir with its bin directory linked: the project
@@ -1161,28 +1162,26 @@
 
 (defn- remove-environments!
   "Removes the environments gc no longer keeps and what interrupted removals
-  left, printing a line for each. One that cannot be removed is reported and
-  the rest still go. Returns whether any failed."
-  [config dry-run?]
+  left, printing a line for each. The rest still go when one cannot be
+  removed. Returns the results of those that failed, for the report."
+  [config io dry-run?]
   (let [removing (if dry-run? "would remove " "[OK] removed ")
-        failed? (fn [what remove!]
-                  (try (remove!) false
-                       (catch Exception e
-                         (println (str "[ERROR] could not remove " what ": " (or (fs-failure/describe e) (ex-message e))))
-                         true)))
+        failure (fn [what remove!]
+                  (try (remove!) nil
+                       (catch Exception e (batch/failure io what nil e))))
         leftovers (doall (for [leftover (env/leftovers config)]
-                           (failed? leftover
+                           (failure leftover
                                     #(do (when-not dry-run? (fs/delete-tree leftover))
                                          (println (str removing leftover))))))
         environments (doall (for [{:keys [dir project] :as e} (env/environments config)
                                   :when (environment-reason config e)
                                   :let [links (str "the links of " (or project dir))]]
-                              (failed? links
+                              (failure links
                                        #(when-let [reason (env/remove-if! dir (partial environment-reason config) dry-run?)]
                                           (println (if (= ::env/held reason)
                                                      (str "kept " links ", which another breto run is using")
                                                      (str removing links ", " reason)))))))]
-    (boolean (some true? (concat leftovers environments)))))
+    (remove nil? (concat leftovers environments))))
 
 (defn gc
   "Deletes leftovers and all but the --keep most recent versions of each
@@ -1204,7 +1203,7 @@
         prune (when (and (:prune config) (empty? args) (empty? problems))
                 (remove (some-fn used (signature-tools ctx))
                         (store/prune-candidates (store/installed-packages config) (:packages config))))
-        links-failed? (when (empty? args) (remove-environments! config dry-run?))
+        unremoved (when (empty? args) (remove-environments! config io dry-run?))
         pruned (batch/run-batch io prune #(uninstall-one ctx % dry-run?) (fn [_]))
         failures (for [name (if (seq args) (targets ctx args) (remove (set prune) (store/installed-packages config)))
                        :let [pkg (get registry name)
@@ -1230,11 +1229,11 @@
                                  (catch Exception e (batch/failure io name nil e)))]
                        :when r]
                    r)
-        results (into pruned failures)]
-    (cond (seq results) (max (batch/finish! "gc" results) (if links-failed? 1 0))
+        results (-> (vec unremoved) (into pruned) (into failures))]
+    (cond (seq results) (batch/finish! "gc" results)
           ;; a dry run changed nothing, so the last real gc stays the one reported
           dry-run? 0
-          :else (do (batch/save! "gc" []) (if links-failed? 1 0)))))
+          :else (do (batch/save! "gc" []) 0))))
 
 (defn sync-store
   "Makes the store match the lock file: installs and activates each locked

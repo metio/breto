@@ -720,8 +720,12 @@
                                      (apply delete-tree root more)))]
       (let [{:keys [code out]} (s/breto! cfg ["gc"] {:io io})]
         (is (= 1 code) out)
-        (is (str/includes? out (str "[ERROR] could not remove the links of " (path "envs" "a"))) out)
+        (is (str/includes? out (str "[FAIL] the links of " (path "envs" "a"))) out)
         (is (str/includes? out (str "[OK] removed the links of " (path "envs" "b"))) out)))
+    (testing "breto report shows the failure"
+      (let [{:keys [code out]} (s/breto! cfg ["report" "gc"] {:io io})]
+        (is (str/includes? out (str "[FAIL] the links of " (path "envs" "a"))) (pr-str code out))
+        (is (str/includes? out "breto gc: 1 failed") out)))
     (is (= 1 (count (fs/list-dir (path "envs")))))
     (is (empty? (env/environments cfg)) "what the failed removal left is no environment")
     (testing "the next gc removes what the failed removal left"
@@ -764,3 +768,31 @@
             (is (= ["beta"] (:missing result)))))
         (some-> holder deref)
         (is (not (fs/exists? (path "store" "beta"))) "nothing is installed")))))
+
+(deftest no-wait-never-installs-while-another-run-holds-the-store
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        app (str (fs/canonicalize (do (project! "app" ["beta"]) (path "app"))))
+        held (promise)
+        release (promise)
+        project-targets @#'breto.commands/project-targets
+        ;; the other run removes beta right after the check that follows the
+        ;; record found it installed
+        removed? (atom false)]
+    (s/breto! cfg ["install" "beta"] {:io io})
+    (let [holder (future (store/with-store-lock {:store (path "store")} (fn [_])
+                           #(do (deliver held true) @release)))]
+      @held
+      (with-redefs-fn {#'breto.commands/project-targets
+                       (fn [& args]
+                         (let [found (doall (apply project-targets args))]
+                           (when (and (env/recorded? cfg app) (compare-and-set! removed? false true))
+                             (sealed/delete-tree! (path "store" "beta")))
+                           found))}
+        #(let [run (future (try (env! io "app" "--no-wait") (catch Exception e e)))]
+           (is (not= ::waited (deref run 5000 ::waited)))
+           (is @removed?)
+           (is (not (fs/exists? (path "store" "beta"))) "nothing is installed without the store lock")
+           (deliver release true)
+           (deref run 10000 nil)))
+      @holder)))
