@@ -144,12 +144,12 @@
   without the compression suffix. The scratch space sits next to `dest` so that
   moving out of it never crosses a filesystem.
 
-  Returns the archive members that kept a narrower mode than the archive
-  asks for, as {:file :requested :granted} with :file relative to `dest`:
-  where the umask removed permissions and the system has no
-  /proc/self/fd to add them back through the open file (macOS), the
-  member keeps the mode the umask allowed. A chmod by name could be
-  redirected by a link planted in the tree, so none is made. Empty on
+  Archive members get the mode the archive asks for, whatever the umask.
+  Returns those that kept a narrower one, as {:file :requested :granted}
+  with :file relative to `dest`: where the umask removed permissions, the
+  system has no /proc/self/fd to add them back through the open file
+  (macOS), and every directory on the way is open to other users, a chmod
+  by name could be redirected by a planted link, so none is made. Empty on
   Linux."
   [file archive-type file-name dest strip]
   (fs/create-dirs dest)
@@ -159,7 +159,7 @@
     (let [scratch (fs/create-temp-dir {:dir (fs/parent dest) :prefix ".unpack-"})
           narrowed (atom [])
           on-narrowed (fn [report]
-                        (swap! narrowed conj (update report :file #(str (fs/relativize (fs/absolutize scratch) %)))))]
+                        (swap! narrowed conj (update report :file #(str (fs/relativize (fs/real-path scratch) %)))))]
       (try
         (case archive-type
           :tar (unpack-tar! file scratch strip on-narrowed)
@@ -176,4 +176,4 @@
   (when-let [[{:keys [file requested granted]}] (seq narrowed)]
     (str (count narrowed) (if (= 1 (count narrowed)) " file keeps" " files keep")
          " a narrower mode than the archive asks for (" file ": " requested " became " granted
-         "): the umask removed permissions this system cannot add back safely, having no /proc/self/fd")))
+         "): the umask removed permissions this system cannot add back safely, having no /proc/self/fd and no directory on the way that is closed to other users")))

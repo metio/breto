@@ -85,6 +85,18 @@
     (hold-exactly! dir targets)
     (into {} (for [name (keys targets)] [name (str (fs/path dir name))]))))
 
+(defn- write-script!
+  "Writes `text` as the executable file `path`, replacing it atomically.
+  Where the umask removes permissions that cannot be added back safely, or
+  the file system keeps others, it fails as :script-mode."
+  [path text]
+  (try
+    (bfs/atomic-write! path text {:mode "rwxr-xr-x" :fsync? false})
+    (catch clojure.lang.ExceptionInfo e
+      (throw (if (= ::bfs/not-posix (:type (ex-data e)))
+               (ex-info (ex-message e) {:breto/problem :script-mode :file path} e)
+               e)))))
+
 (defn- write-scripts!
   "Makes the directory `subdir` of the project at `project-dir` hold exactly
   `scripts`, name -> script text, each executable and replaced atomically, and
@@ -97,7 +109,7 @@
       (fs/delete-if-exists existing))
     (into {} (for [[name text] scripts
                    :let [path (str (fs/path dir name))]]
-               (do (bfs/atomic-write! path text {:mode "rwxr-xr-x" :fsync? false})
+               (do (write-script! path text)
                    [name path])))))
 
 (defn write-commands!

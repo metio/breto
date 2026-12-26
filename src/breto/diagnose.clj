@@ -822,6 +822,12 @@
    :advice ["Another program may have changed that directory meanwhile; run the command again."
             (str "If it fails again, check that " env " and the directories above it are yours and writable, and rerun with --debug.")]})
 
+(defmethod explain :script-mode [{:keys [file]} _]
+  {:summary (str "breto could not make " file " executable.")
+   :facts []
+   :advice ["Run umask 022 in this shell, then the command again."
+            (str "Or make the directories above " file " yours and writable only by you; breto then sets the mode itself, whatever the umask.")
+            "If the file system keeps other permissions than asked for, set :env-dir to a directory on another one."]})
 
 (defn- output-tail
   "The last 400 characters of `output`, as a fact, or nil when it is blank."
