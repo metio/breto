@@ -20,6 +20,7 @@
 
 (deftest sealing-takes-every-write-bit-off-files-and-directories
   (let [dir (tree!)]
+    (fs/set-posix-file-permissions (path "tree" "lib") "rwxr-xr-x")
     (fs/set-posix-file-permissions (path "tree" "lib" "a") "rwxrwxr-x")
     (sealed/seal! dir)
     (is (sealed/sealed? dir))

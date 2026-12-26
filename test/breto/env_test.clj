@@ -523,6 +523,47 @@
     (is (= "rwxr-xr-x" (fs/posix->str (fs/posix-file-permissions a))))
     (is (= "untouched" (slurp (path "elsewhere"))))))
 
+(defn- env-under-umask-077!
+  "Runs breto env under umask 077 on a fresh project with the package alpha
+  and the command hello, in a babashka of its own, since the JVM cannot
+  change its umask. briko finds no /proc/self/fd there, as on macOS, and
+  `stubs` is further code to run first. Returns :exit, :out and :err."
+  [stubs]
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))]
+    (s/breto! cfg ["install" "alpha"] {:io io})
+    (fs/create-dirs (path "app"))
+    (spit (path "app" ".breto.edn") (pr-str {:packages ["alpha"] :commands {"hello" {:run ["echo" "hello"]}}}))
+    (s/breto! cfg ["allow" "--dir" (path "app")] {:io io})
+    (process/shell {:out :string :err :string :continue true :extra-env {"XDG_STATE_HOME" (path "state")}}
+                   "sh" "-c" "umask \"$1\"; shift; exec \"$@\"" "sh" "077"
+                   "bb" "-cp" (s/absolute-classpath) "-e"
+                   (str "(require 'briko.fs 'breto.main)"
+                        "(alter-var-root #'briko.fs/descriptor-dir (constantly " (pr-str (path "no-proc")) "))"
+                        stubs
+                        "(apply breto.main/-main "
+                        (pr-str ["--config" (path "config.edn") "env" "--dir" (path "app")]) ")"))))
+
+(deftest env-gives-its-scripts-their-mode-under-umask-077
+  (let [{:keys [exit out err]} (env-under-umask-077! "")
+        dir (:dir (first (env/environments {:env-dir (path "envs")})))
+        mode #(fs/posix->str (fs/posix-file-permissions (apply fs/path dir %&)))]
+    (is (= 0 exit) err)
+    (is (str/includes? out "export PATH="))
+    (when (is (some? dir))
+      (is (= "rwx------" (mode "commands")) "the umask was in force")
+      (is (= "rwxr-xr-x" (mode "commands" "hello")))
+      (is (= "rwxr-xr-x" (mode "tools" "alpha"))))))
+
+(deftest env-names-the-umask-when-a-script-cannot-get-its-mode
+  (let [{:keys [exit out err]} (env-under-umask-077!
+                                "(alter-var-root #'briko.fs/staging-dir (constantly (constantly nil)))")]
+    (is (= 1 exit))
+    (is (= "" out))
+    (is (re-find #"could not make \S+/(commands/hello|tools/alpha) executable" err) err)
+    (is (str/includes? err "umask 022") err)
+    (is (not (str/includes? err "no explanation for")) err)))
+
 (deftest targets-are-relinked-and-files-other-processes-prepare-stay
   (let [config {:store (path "store") :env-dir (path "envs")}
         project (path "project")

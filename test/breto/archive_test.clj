@@ -262,10 +262,20 @@
   (is (= [] (archive/unpack! (shared-tar!) :tar "tool.tar.gz" (path "out") 1)))
   (is (= "rw-rw-r--" (fs/posix->str (fs/posix-file-permissions (path "out" "share" "data"))))))
 
+(deftest without-proc-self-fd-a-directory-closed-to-others-gives-members-their-mode
+  ;; As on macOS, which has no /proc.
+  (let [archive (shared-tar!)]
+    (is (= [] (with-redefs-fn {#'briko.fs/descriptor-dir (str (path "no-proc"))}
+                #(archive/unpack! archive :tar "tool.tar.gz" (path "out") 1))))
+    (is (= "rwxrwxr-x" (fs/posix->str (fs/posix-file-permissions (path "out" "bin" "tool")))))
+    (is (= "rw-rw-r--" (fs/posix->str (fs/posix-file-permissions (path "out" "share" "data")))))))
+
 (deftest without-proc-self-fd-group-writable-members-keep-the-umask-mode-and-are-reported
-  ;; As on macOS, which has no /proc to add back what the umask removed.
+  ;; A system with neither a /proc to add back what the umask removed nor a
+  ;; directory closed to other users to do so by name.
   (let [archive (shared-tar!)
-        narrowed (with-redefs-fn {#'briko.fs/descriptor-dir (str (path "no-proc"))}
+        narrowed (with-redefs-fn {#'briko.fs/descriptor-dir (str (path "no-proc"))
+                                  #'briko.fs/staging-dir (constantly nil)}
                    #(archive/unpack! archive :tar "tool.tar.gz" (path "out") 1))
         data (fs/posix->str (fs/posix-file-permissions (path "out" "share" "data")))
         tool (fs/posix->str (fs/posix-file-permissions (path "out" "bin" "tool")))]
