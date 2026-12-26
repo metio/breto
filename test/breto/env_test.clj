@@ -4,12 +4,14 @@
 (ns breto.env-test
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
+            [breto.commands]
             [breto.diagnose :as diagnose]
             [breto.env :as env]
             [breto.inputs :as inputs]
             [breto.main :as main]
             [breto.project :as project]
             [breto.projects :as projects]
+            [breto.sealed :as sealed]
             [breto.store :as store]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
@@ -568,3 +570,229 @@
     (let [{:keys [out]} (s/breto! cfg ["gc"] {:io io})]
       (is (str/includes? out "[WARN] sh -c echo broken >&2; exit 3 exited with 3: broken") out)
       (is (str/includes? out "so gc may remove versions only those projects pin") out))))
+
+(defn- holding-an-environment-lock
+  "A babashka holding the lock of the environment of `project` with its
+  targets directory made, as a run linking it does, until it is destroyed."
+  [project]
+  (let [ready (path "ready")
+        cfg (pr-str {:env-dir (path "envs")})
+        holder (process/process {:err :inherit}
+                                "bb" "-cp" (s/absolute-classpath) "-e"
+                                (str "(require '[breto.env :as env] '[babashka.fs :as fs])"
+                                     "(env/with-lock " cfg " " (pr-str project)
+                                     "  #(do (fs/create-dirs (env/targets-dir " cfg " " (pr-str project) "))"
+                                     "       (spit " (pr-str ready) " \"\") (Thread/sleep 30000)))"))]
+    (loop [n 0] (when (and (< n 400) (not (fs/exists? ready))) (Thread/sleep 25) (recur (inc n))))
+    holder))
+
+(deftest gc-keeps-an-environment-another-run-is-linking
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        dir (str (env/env-dir cfg (path "app")))]
+    (project! "app" ["alpha"])
+    (let [holder (holding-an-environment-lock (path "app"))]
+      (try
+        (let [{:keys [out]} (s/breto! cfg ["gc"] {:io io})]
+          (is (fs/directory? dir) out)
+          (is (fs/exists? (fs/path dir ".lock")) out)
+          (is (str/includes? out "kept the links of") out)
+          (is (not (str/includes? out "removed the links")) out))
+        (finally (process/destroy-tree holder))))
+    (testing "a thread of the same process holding the lock"
+      (fs/delete-tree dir)
+      (let [held (promise) release (promise)
+            holder (future (env/with-lock cfg (path "app")
+                             #(do (fs/create-dirs (env/targets-dir cfg (path "app"))) (deliver held true) @release)))]
+        @held
+        (try
+          (let [{:keys [out]} (s/breto! cfg ["gc"] {:io io})]
+            (is (fs/directory? dir) out)
+            (is (str/includes? out "kept the links of") out))
+          (finally (deliver release true) @holder))))))
+
+(defn- with-gc-before-linking
+  "Runs `f` with every link of a project preceded by a gc of `cfg`, and
+  returns the outputs of those gc runs."
+  [io cfg f]
+  (let [v #'breto.commands/link-project!
+        link @v
+        outs (atom [])]
+    (alter-var-root v (constantly (fn [& args]
+                                    (swap! outs conj (:out (s/breto! cfg ["gc"] {:io io})))
+                                    (apply link args))))
+    (try (f) (finally (alter-var-root v (constantly link))))
+    @outs))
+
+(defn- target [cfg project command]
+  (let [f (fs/path (env/targets-dir cfg project) command)]
+    (when (fs/exists? f) (slurp (str f)))))
+
+(deftest gc-keeps-what-a-new-project-installed-before-linking-it
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs") :prune true)]
+    (s/breto! cfg ["install" "alpha"] {:io io})
+    (project! "app" ["beta"])
+    (let [result (atom nil)
+          outs (with-gc-before-linking io cfg #(reset! result (env! io "app")))]
+      (is (seq (store/versions {:store (path "store")} "beta")) (pr-str outs))
+      (is (= 0 (:code @result)) (:err @result))
+      (is (= "#!/bin/sh\necho beta 1.0.0\n" (target cfg (path "app") "beta"))))))
+
+(deftest gc-keeps-an-installed-package-a-new-project-names-before-linking-it
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs") :prune true)]
+    (s/breto! cfg ["install" "alpha" "beta"] {:io io})
+    (project! "app" ["beta"])
+    (let [result (atom nil)
+          outs (with-gc-before-linking io cfg #(reset! result (env! io "app")))]
+      (is (seq (store/versions {:store (path "store")} "beta")) (pr-str outs))
+      (is (= 0 (:code @result)) (:err @result))
+      (is (= "#!/bin/sh\necho beta 1.0.0\n" (target cfg (path "app") "beta"))))))
+
+(deftest gc-keeps-a-pinned-version-a-new-project-uses-before-linking-it
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs") :keep 1)]
+    (installed-alpha-and-beta! io cfg)
+    (project! "app" ["alpha@0.9.0"])
+    (let [result (atom nil)
+          outs (with-gc-before-linking io cfg #(reset! result (env! io "app")))]
+      (is (some #{"0.9.0"} (map :version (store/versions {:store (path "store")} "alpha"))) (pr-str outs))
+      (is (= 0 (:code @result)) (:err @result))
+      (is (= "#!/bin/sh\necho alpha 0.9.0\n" (target cfg (path "app") "alpha"))))))
+
+(deftest gc-rereads-an-environment-under-its-lock
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        dir (str (env/env-dir cfg (path "app")))
+        stale #(when (env/stale? %) "stale")]
+    (project! "app" ["alpha"])
+    (fs/create-dirs dir)
+    (is (env/stale? (env/environment dir)) "the listing finds no record")
+    (env/record! cfg (path "app"))
+    (is (env/recorded? cfg (path "app")))
+    (is (nil? (env/remove-if! dir stale false)))
+    (is (fs/directory? dir) "an environment recorded since the listing stays")
+    (testing "an environment without a record that nobody holds goes"
+      (let [orphan (path "envs" "0123456789abcdef")]
+        (fs/create-dirs orphan)
+        (let [{:keys [out]} (s/breto! cfg ["gc"] {:io io})]
+          (is (not (fs/exists? orphan)) out)
+          (is (str/includes? out (str "removed the links of " orphan ", which records no project")) out))))))
+
+(deftest an-environment-made-while-gc-deletes-the-old-one-stays
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        dir (str (env/env-dir cfg (path "app")))
+        delete-tree fs/delete-tree
+        linking (atom nil)]
+    (fs/create-dirs (path "app"))
+    (env/with-lock cfg (path "app") #(env/record! cfg (path "app")))
+    (with-redefs [fs/delete-tree
+                  (fn [root & more]
+                    ;; the lock file goes first, then another process links
+                    ;; the project before the rest is deleted
+                    (when (and (nil? @linking) (fs/exists? (fs/path root "project")))
+                      (fs/delete (fs/path root ".lock"))
+                      (reset! linking
+                              (:exit @(process/process
+                                       {:err :inherit} "bb" "-cp" (s/absolute-classpath) "-e"
+                                       (str "(require '[breto.env :as env])"
+                                            "(let [cfg " (pr-str {:env-dir (path "envs")}) " app " (pr-str (path "app")) "]"
+                                            "  (env/with-lock cfg app #(env/record! cfg app)))")))))
+                    (apply delete-tree root more))]
+      (let [{:keys [code out]} (s/breto! cfg ["gc"] {:io io})]
+        (is (= 0 code) out)
+        (is (str/includes? out "removed the links of") out)))
+    (is (= 0 @linking) "the other process linked the project")
+    (is (env/recorded? cfg (path "app")))
+    (is (= [dir] (map str (fs/list-dir (path "envs")))) "nothing else is left")))
+
+(deftest gc-goes-on-after-an-environment-it-cannot-remove
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        delete-tree fs/delete-tree
+        failed (atom false)]
+    (doseq [orphan ["a" "b"]] (fs/create-dirs (path "envs" orphan)))
+    (with-redefs [fs/delete-tree (fn [root & more]
+                                   (if (compare-and-set! failed false true)
+                                     (throw (java.nio.file.DirectoryNotEmptyException. (str root)))
+                                     (apply delete-tree root more)))]
+      (let [{:keys [code out]} (s/breto! cfg ["gc"] {:io io})]
+        (is (= 1 code) out)
+        (is (str/includes? out (str "[FAIL] the links of " (path "envs" "a"))) out)
+        (is (str/includes? out (str "[OK] removed the links of " (path "envs" "b"))) out)))
+    (testing "breto report shows the failure"
+      (let [{:keys [code out]} (s/breto! cfg ["report" "gc"] {:io io})]
+        (is (str/includes? out (str "[FAIL] the links of " (path "envs" "a"))) (pr-str code out))
+        (is (str/includes? out "breto gc: 1 failed") out)))
+    (is (= 1 (count (fs/list-dir (path "envs")))))
+    (is (empty? (env/environments cfg)) "what the failed removal left is no environment")
+    (testing "the next gc removes what the failed removal left"
+      (let [{:keys [code out]} (s/breto! cfg ["gc"] {:io io})]
+        (is (= 0 code) out))
+      (is (empty? (fs/list-dir (path "envs")))))))
+
+(deftest a-dry-gc-writes-nothing-into-an-environment
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        orphan (path "envs" "0123456789abcdef")]
+    (fs/create-dirs orphan)
+    (let [{:keys [out]} (s/breto! cfg ["gc" "--dry-run"] {:io io})]
+      (is (str/includes? out (str "would remove the links of " orphan ", which records no project")) out))
+    (is (fs/directory? orphan))
+    (is (empty? (fs/list-dir orphan)))))
+
+(deftest no-install-names-a-package-that-went-missing-before-the-record
+  (doseq [busy? [false true]]
+    (let [io (world)
+          cfg (assoc config :env-dir (path "envs"))
+          app (str "app-" busy?)
+          release (promise)
+          held (promise)
+          record! env/record!]
+      (s/breto! cfg ["install" "beta"] {:io io})
+      (project! app ["beta"])
+      (let [holder (when busy?
+                     (future (store/with-store-lock {:store (path "store")} (fn [_])
+                               #(do (deliver held true) @release))))]
+        (when busy? @held)
+        (with-redefs [env/record! (fn [& args]
+                                    (sealed/delete-tree! (path "store" "beta"))
+                                    (apply record! args))]
+          (let [run (future (try (env! io app "--no-install") (catch clojure.lang.ExceptionInfo e (ex-data e))))
+                result (deref run 5000 ::waited)]
+            (deliver release true)
+            (deref run 10000 nil)
+            (is (= :env-missing (:breto/problem result)) (pr-str busy? result))
+            (is (= ["beta"] (:missing result)))))
+        (some-> holder deref)
+        (is (not (fs/exists? (path "store" "beta"))) "nothing is installed")))))
+
+(deftest no-wait-never-installs-while-another-run-holds-the-store
+  (let [io (world)
+        cfg (assoc config :env-dir (path "envs"))
+        app (str (fs/canonicalize (do (project! "app" ["beta"]) (path "app"))))
+        held (promise)
+        release (promise)
+        project-targets @#'breto.commands/project-targets
+        ;; the other run removes beta right after the check that follows the
+        ;; record found it installed
+        removed? (atom false)]
+    (s/breto! cfg ["install" "beta"] {:io io})
+    (let [holder (future (store/with-store-lock {:store (path "store")} (fn [_])
+                           #(do (deliver held true) @release)))]
+      @held
+      (with-redefs-fn {#'breto.commands/project-targets
+                       (fn [& args]
+                         (let [found (doall (apply project-targets args))]
+                           (when (and (env/recorded? cfg app) (compare-and-set! removed? false true))
+                             (sealed/delete-tree! (path "store" "beta")))
+                           found))}
+        #(let [run (future (try (env! io "app" "--no-wait") (catch Exception e e)))]
+           (is (not= ::waited (deref run 5000 ::waited)))
+           (is @removed?)
+           (is (not (fs/exists? (path "store" "beta"))) "nothing is installed without the store lock")
+           (deliver release true)
+           (deref run 10000 nil)))
+      @holder)))

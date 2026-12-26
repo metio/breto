@@ -4,6 +4,7 @@
 (ns breto.remote-test
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
+            [breto.env :as env]
             [breto.remote :as remote]
             [breto.report :as report]
             [breto.sealed :as sealed]
@@ -467,3 +468,20 @@
       (is (= 0 code) (str args out))
       (is (not (str/includes? out "cosign removed")) (str args out))
       (is (= "3.0.0" (store/current-version {:store (s/path "store")} "cosign")) (str args)))))
+
+(deftest env-without-installing-records-a-new-project-while-another-run-holds-the-store
+  (let [{:keys [code out]} (breto! {} ["install" "tool"] (atom []))]
+    (is (= 0 code) out))
+  (doseq [flag ["--no-install" "--no-wait"]]
+    (let [project (s/path (str "project" flag))
+          _ (fs/create-dirs project)
+          _ (spit (str (fs/path project ".breto.edn")) (pr-str {:packages ["tool"]}))
+          release (holding-the-store-lock)
+          run (future (binding [*err* (java.io.StringWriter.)]
+                        (breto! {} ["env" flag "--dir" project] (atom []))))
+          result (deref run 5000 ::waited)]
+      (deliver release true)
+      (deref run 10000 nil)
+      (is (not= ::waited result) (str "env " flag " never waits for another run"))
+      (is (= 0 (:code result)) (pr-str result))
+      (is (env/recorded? {:env-dir (s/path "envs")} project) flag))))
