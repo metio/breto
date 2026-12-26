@@ -28,6 +28,13 @@
     (is (str/includes? (:summary d) "/e"))
     (is (str/includes? (:message d) "/e/stamp.d/1: it does not exist"))))
 
+(deftest a-script-that-cannot-be-made-executable-names-it-and-the-umask
+  (let [{:keys [summary advice]} (diagnose/diagnose (ex-info "/e/commands/a cannot be given rwxr-xr-x"
+                                                             {:breto/problem :script-mode :file "/e/commands/a"})
+                                                    {})]
+    (is (str/includes? summary "/e/commands/a"))
+    (is (str/includes? (str/join "\n" advice) "umask 022"))))
+
 (deftest a-missing-asset-names-the-closest-one-as-a-template
   (let [probes {:assets (fn [repo tag]
                           (is (= ["ulyssa/iamb" "v0.13.1"] [repo tag]))

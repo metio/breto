@@ -82,8 +82,9 @@
       (is (not (fs/writable? (fs/path (store/version-dir cfg "tool" "1.1.0") "tool")))))))
 
 (deftest without-proc-self-fd-narrowed-members-install-with-one-warning
-  ;; As on macOS: the umask removes group write, and no /proc/self/fd is
-  ;; there to add it back through the open file.
+  ;; The umask removes group write, and there is neither a /proc/self/fd to
+  ;; add it back through the open file nor a directory closed to other users
+  ;; to do so by name.
   (let [cfg (config)
         src (fs/path *root* "src" "release")
         out (fs/path *root* "assets" "tool-1.0.0.tar.gz")]
@@ -96,7 +97,8 @@
     (process/shell "tar" "--create" "--gzip" "--file" (str out) "--directory" (str (fs/parent src)) "release")
     (let [io (fake-io {(release-url "1.0.0" "tool-1.0.0.tar.gz") out}
                       {"https://github.com/acme/tool/releases/latest" "{\"tag_name\":\"v1.0.0\"}"})
-          result (with-redefs-fn {#'briko.fs/descriptor-dir (str (fs/path *root* "no-proc"))}
+          result (with-redefs-fn {#'briko.fs/descriptor-dir (str (fs/path *root* "no-proc"))
+                                 #'briko.fs/staging-dir (constantly nil)}
                    #(install/install! cfg io tool {:verify? false}))]
       (is (:installed? result))
       (is (= 1 (count (:warnings result))) (pr-str (:warnings result)))
