@@ -10,7 +10,8 @@
             [briko.process :as bprocess]
             [briko.tar :as btar]
             [briko.zip :as bzip]
-            [clojure.string :as str]))
+            [clojure.string :as str])
+  (:import [java.nio.file Files FileVisitOption]))
 
 (defn listing
   "Relative paths of the regular files under `dir`, at most `limit` of them."
@@ -42,8 +43,10 @@
   No ratio is set, so briko.tar and briko.compress keep theirs: a single
   gzip-compressed file above 1 MiB may decode to at most 100 times its
   size, where binaries and text stay below 10. Zip archives take
-  `zip-limits`. Symbolic links unpack in tar and zip alike when their
-  target stays inside the tree, briko's default for both."
+  `zip-limits`. The caps bind briko.tar and briko.zip; the tar program
+  applies none. Symbolic links unpack only when their target stays inside
+  the tree: briko.tar and briko.zip refuse others while they read, and the
+  tree the tar program unpacks is checked before it is used."
   {:max-entries 200000
    :max-bytes (* 16 1024 1024 1024)
    :max-entry-bytes (* 4 1024 1024 1024)})
@@ -103,13 +106,52 @@
                (#{::btar/escapes ::bzip/escapes ::bfs/through-symlink} type) (assoc :escaping [(or entry name)]))
              e)))
 
+(defn- escaping-links
+  "The sorted paths, relative to `root`, of the symbolic links in the tree at
+  `root` that lead out of it. The walk follows no link, so the directories
+  above each link it finds are real ones, which `bfs/link-within?` needs for
+  its answer to hold."
+  [root]
+  (with-open [s (Files/walk (fs/path root) (into-array FileVisitOption []))]
+    (->> (iterator-seq (.iterator s))
+         (filter fs/sym-link?)
+         (map (fn [link] [(str (fs/relativize root link)) (str (Files/readSymbolicLink link))]))
+         (remove (fn [[link target]] (bfs/link-within? link target)))
+         (map first)
+         sort
+         vec)))
+
+(defn- check-links!
+  "Throws :unpack-failed when the tree at `root`, unpacked from `file` by the
+  tar program, holds a symbolic link that leads out of it, or a directory
+  that cannot be read to look for one."
+  [file root]
+  (let [file-name (str (fs/file-name file))
+        problem (fn [message data cause]
+                  (ex-info (str file-name ": " message)
+                           (merge {:breto/problem :unpack-failed :file file-name :stderr message} data)
+                           cause))
+        links (try
+                (escaping-links root)
+                (catch Exception e
+                  ;; the walk wraps an IOException in an UncheckedIOException,
+                  ;; a class babashka cannot name
+                  (if-let [io (some #(when (instance? java.io.IOException %) %) [e (ex-cause e)])]
+                    (do
+                      ;; a directory its owner cannot read could not be deleted either
+                      (proc/run-command ["chmod" "-R" "u+rwX" (str root)])
+                      (throw (problem (str "the unpacked tree cannot be checked for symbolic links: " io) nil io)))
+                    (throw e))))]
+    (when-let [link (first links)]
+      (throw (problem (str "the symbolic link \"" link "\" points outside the root") {:escaping links} nil)))))
+
 (defn- unpack-tar!
   "Unpacks the tar archive `file` into the directory `dest`, dropping
   `strip` leading components of every entry. briko.tar reads plain and
   gzip archives within `tar-limits`, telling `on-narrowed` of each member
   that kept the umask's narrower mode; other compressions (xz, bzip2,
   zstd) go to the tar program, which needs their compressor installed and
-  applies the umask itself."
+  applies the umask itself; the links it unpacked are checked afterwards."
   [file dest strip on-narrowed]
   (if (btar/readable? file)
     (try
@@ -123,7 +165,8 @@
                                                 (str "--strip-components=" strip)])]
       (when-not (zero? exit)
         (throw (ex-info (str "tar could not unpack " (fs/file-name file) ": " (str/trim err))
-                        {:breto/problem :unpack-failed :file (str (fs/file-name file)) :stderr err}))))))
+                        {:breto/problem :unpack-failed :file (str (fs/file-name file)) :stderr err})))
+      (check-links! file dest))))
 
 (defn- unpack-zip!
   "Unpacks the zip archive `file` into the directory `dest`, dropping

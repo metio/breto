@@ -272,20 +272,13 @@
             (sealed/delete-tree! work)
             (.close lock)))))))
 
-(defn- inside-file?
-  "Whether `file` resolves to a regular file inside `root`, following links
-  within it only."
-  [root file]
-  (let [real (when (fs/exists? file) (fs/real-path file))]
-    (boolean (and real (fs/regular-file? real) (.startsWith real (fs/real-path root))))))
-
 (defn- tree-file!
   "`path` below `root` when it resolves to a regular file inside `root`,
   following links within it; throws :path-missing otherwise, so a link in an
   archive cannot make breto read or chmod a file outside of it."
   [pkg artifact root path]
   (let [file (fs/path root path)]
-    (when-not (inside-file? root file)
+    (when-not (share/inside-file? root file)
       (throw (ex-info (str (:name pkg) ": " path " is not in " (:asset artifact))
                       {:breto/problem :path-missing :package (:name pkg) :path path
                        :asset (:asset artifact) :strip (:strip pkg)
@@ -303,7 +296,7 @@
   ;; glob never copies a file of this machine into the store
   (doseq [pattern (share/kept-files pkg)
           file (fs/glob unpacked pattern)
-          :when (inside-file? unpacked file)
+          :when (share/inside-file? unpacked file)
           :let [target (fs/path dest (fs/relativize unpacked file))]]
     (fs/create-dirs (fs/parent target))
     (fs/copy file target {:replace-existing true})))
