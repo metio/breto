@@ -388,3 +388,60 @@
                  {:desktop {:name "Tool" :terminal "yes"}}
                  {:desktop {:name "Tool" :exec "tool"}}]]
       (is (str/includes? (str (problems bad)) ":desktop") (pr-str bad)))))
+
+(defn- plant!
+  "Makes `link` in the sealed version directory `dir` a link to `target`."
+  [dir link target]
+  (fs/set-posix-file-permissions dir "rwxr-xr-x")
+  (fs/create-sym-link (fs/path dir link) target)
+  (sealed/seal! dir))
+
+(defn- mode [file]
+  (fs/posix->str (fs/posix-file-permissions file)))
+
+(deftest a-desktop-entry-is-never-written-or-removed-through-a-link-out-of-the-version
+  (let [off (desktop-config :desktop-entries false)
+        pkg (tool (assoc desktop :layout :tree))
+        outside (at "outside")
+        warned? (fn [warnings] (some #(str/includes? % ".breto is a symbolic link") warnings))]
+    (install/install! off (serve (sorted-map "1.0.0" (release "1.0.0"))) pkg {:version "1.0.0"})
+    (fs/create-dirs outside)
+    (plant! (store/version-dir off "tool" "1.0.0") ".breto" outside)
+    (let [before (mode outside)]
+      (testing "written"
+        (is (warned? (install/use! (desktop-config) {} pkg "1.0.0")))
+        (is (empty? (fs/list-dir outside)))
+        (is (= before (mode outside)))
+        (is (not (fs/exists? (at "applications" "breto-tool.desktop") {:nofollow-links true}))))
+      (testing "removed"
+        (fs/create-dirs (at "outside" "desktop"))
+        (spit (at "outside" "desktop" "entry.desktop") "mine")
+        (is (warned? (install/use! off {} pkg "1.0.0")))
+        (is (fs/exists? (at "outside" "desktop" "entry.desktop")))
+        (is (= before (mode outside)))))))
+
+(deftest generated-completions-are-never-written-through-a-link-out-of-the-version
+  (let [version-dir (at "version")
+        cfg (select-keys (config) [:completion-dirs])
+        pkg (tool {:completions {:bash {:args ["completion" "bash"]}}})]
+    (fs/create-dirs version-dir)
+    (fs/create-dirs (at "outside"))
+    (plant! version-dir ".breto" (at "outside"))
+    (let [problems (share/generate! cfg pkg (at "bin" "tool") version-dir (fn [_] {:exit 0 :out "complete"}))]
+      (is (= 1 (count problems)))
+      (is (some #(str/includes? % "bash completions of tool could not be generated") problems))
+      (is (not (fs/exists? (at "outside" "completions" "bash")))))))
+
+(deftest links-leave-out-files-that-resolve-outside-the-version
+  (let [version-dir (at "version")
+        cfg (desktop-config)
+        pkg (tool (merge desktop {:man ["man/*"] :completions {:bash {:args ["completion" "bash"]}}}))]
+    (doseq [file ["desktop/entry.desktop" "completions/bash" "secret.1"]]
+      (fs/create-dirs (fs/parent (at "outside" file)))
+      (spit (at "outside" file) "outside"))
+    (fs/create-dirs (fs/path version-dir "man"))
+    (spit (str (fs/path version-dir "man" "tool.1")) "page")
+    (fs/create-sym-link (fs/path version-dir "man" "leak.1") (at "outside" "secret.1"))
+    (plant! version-dir ".breto" (at "outside"))
+    (is (= [[(at "man" "man1" "tool.1") (at "current" "man" "tool.1")]]
+           (share/links cfg pkg version-dir (at "current"))))))

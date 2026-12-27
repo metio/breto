@@ -279,3 +279,56 @@
         (is (= :unpack-failed (:breto/problem data)))
         (is (seq (:escaping data)))
         (is (not (fs/exists? (path "abs-out" "passwd") {:nofollow-links true})))))))
+
+(def ^:private tar-program-formats
+  "Suffix -> tar flag of the compressions the tar program unpacks and this
+  machine can create. bsdtar compresses xz and bzip2 itself and needs zstd
+  for the third."
+  (cond-> {"tar.xz" "--xz" "tar.bz2" "--bzip2"}
+    (fs/which "zstd") (assoc "tar.zst" "--zstd")))
+
+(deftest the-tar-program-output-refuses-links-out-of-the-tree
+  (let [outside (path "outside")]
+    (fs/create-dirs outside)
+    (spit (str (fs/path outside "kept")) "kept\n")
+    (doseq [[case-name link target] [["absolute" ".breto" (str outside)]
+                                     ["climbing" "share/up" "../../outside"]]
+            :let [src (path (str case-name "-src"))
+                  release (fs/path src "release")]]
+      (fs/create-dirs (fs/path release "bin"))
+      (fs/create-dirs (fs/path release "share"))
+      (spit (str (fs/path release "bin" "tool")) "tool\n")
+      (fs/create-sym-link (fs/path release link) target)
+      (doseq [[suffix flag] tar-program-formats]
+        (testing (str case-name " target in " suffix)
+          (let [file (gnu-tar! (path (str case-name "." suffix)) flag "--directory" (str src) "release")
+                out (path (str case-name "-" suffix "-out"))
+                data (problem #(unpack! file out 1))]
+            (is (= :unpack-failed (:breto/problem data)))
+            (is (= [link] (:escaping data)))
+            (is (str/includes? (str (:stderr data)) (str "the symbolic link \"" link "\" points outside the root")))
+            (is (empty? (fs/list-dir out)))
+            (is (= {"kept" "kept\n"}
+                   (into {} (map (juxt #(str (fs/file-name %)) #(slurp (str %)))) (fs/list-dir outside))))))))))
+
+(deftest the-tar-program-output-keeps-links-inside-the-tree
+  (let [src (tree!)]
+    (fs/create-sym-link (fs/path src "release" "bin" "up") "../README")
+    (let [out (ours (gnu-tar! (path "inside.tar.xz") "--xz" "--directory" (str src) "release") 1)]
+      (is (= "bin/tool" (str (fs/read-link (fs/path out "tool")))))
+      (is (= "../README" (str (fs/read-link (fs/path out "bin" "up")))))
+      (is (= "read me\n" (slurp (str (fs/path out "bin" "up"))))))))
+
+(deftest a-tree-the-link-check-cannot-read-is-refused-and-removed
+  ;; the header's mode 644 leaves the directory without its search permission
+  (let [file (raw-tar! "closed.tar" (header "release/closed/" \5 0) (header "release/closed/file" \0 0))
+        parent (path "parent")
+        out (path "parent" "out")]
+    (process/shell "bzip2" (str file))
+    (try
+      (let [data (problem #(unpack! (path "closed.tar.bz2") out 1))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (str/includes? (str (:stderr data)) "closed")))
+      (is (= ["out"] (map #(str (fs/file-name %)) (fs/list-dir parent))) "the scratch directory is gone")
+      (is (empty? (fs/list-dir out)))
+      (finally (process/shell "chmod" "-R" "u+rwX" (str parent))))))

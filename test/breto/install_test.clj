@@ -497,19 +497,19 @@
       (let [data (installed-problem (archive! "editor.tar.gz" "--gzip") (editor {}))]
         (is (= :unpack-failed (:breto/problem data)))
         (is (= ["release/bin/ed"] (:escaping data)))))
-    (testing "an archive the tar program unpacks is refused when its commands are placed"
-      (let [data (installed-problem (archive! "editor.tar.zst" "--zstd") (editor {:asset "editor.tar.zst"}))]
-        (is (= :path-missing (:breto/problem data)))))
+    (testing "an archive the tar program unpacks is refused before anything is placed"
+      (let [data (installed-problem (archive! "editor.tar.xz" "--xz") (editor {:asset "editor.tar.xz"}))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (= ["bin/ed"] (:escaping data)))))
     (is (= "rw-------" (fs/posix->str (fs/posix-file-permissions secret))))))
 
 (deftest man-pages-never-copy-a-file-from-outside-the-archive
-  ;; A gzip archive with such a link is refused while it unpacks; the tar
-  ;; program creates it, so the man page step has to leave it behind.
+  ;; Every tar archive with such a link is refused, whichever program unpacks it.
   (let [secret (fs/path *root* "secret")
         src (fs/path *root* "src" "release")
-        out (fs/path *root* "assets" "editor.tar.zst")
+        out (fs/path *root* "assets" "editor.tar.xz")
         cfg (config)
-        pkg (s/normalize {:name "editor" :source {:github "acme/editor"} :asset "editor.tar.zst" :strip 1
+        pkg (s/normalize {:name "editor" :source {:github "acme/editor"} :asset "editor.tar.xz" :strip 1
                           :bins {"ed" "bin/ed"} :man ["man/*.1"]})]
     (spit (str secret) "key")
     (fs/create-dirs (fs/path src "bin"))
@@ -518,11 +518,13 @@
     (spit (str (fs/path src "man" "ed.1")) "page")
     (fs/create-sym-link (fs/path src "man" "leak.1") secret)
     (fs/create-dirs (fs/parent out))
-    (process/shell "tar" "--create" "--zstd" "--file" (str out) "--directory" (str (fs/parent src)) "release")
-    (install/install! cfg (serve-editor out) pkg {:verify? false})
-    (let [dir (store/version-dir cfg "editor" "2.0.0")]
-      (is (= "page" (slurp (str (fs/path dir "man" "ed.1")))))
-      (is (not (fs/exists? (fs/path dir "man" "leak.1")))))))
+    (process/shell "tar" "--create" "--xz" "--file" (str out) "--directory" (str (fs/parent src)) "release")
+    (let [data (try (install/install! cfg (serve-editor out) pkg {:verify? false})
+                    nil
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+      (is (= :unpack-failed (:breto/problem data)))
+      (is (= ["man/leak.1"] (:escaping data)))
+      (is (not (fs/exists? (store/version-dir cfg "editor" "2.0.0")))))))
 
 (deftest a-version-without-a-recorded-hash-is-checked-against-the-lock
   (let [cfg (config)

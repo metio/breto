@@ -52,3 +52,46 @@
     (sealed/writing! dir target #(spit (str target) "x"))
     (is (fs/writable? dir))
     (is (fs/writable? target))))
+
+(defn- planted!
+  "A tree whose .breto links to the directory `elsewhere` outside of it."
+  []
+  (let [dir (tree!)]
+    (fs/create-dirs (path "elsewhere"))
+    (fs/set-posix-file-permissions (path "elsewhere") "rwx------")
+    (fs/create-sym-link (fs/path dir ".breto") (path "elsewhere"))
+    dir))
+
+(defn- refusal
+  "The data of the problem writing `target` in `dir` throws, or nil."
+  [dir target]
+  (try (sealed/writing! dir target #(do (fs/create-dirs (fs/parent target)) (spit (str target) "entry")))
+       nil
+       (catch clojure.lang.ExceptionInfo e (ex-data e))))
+
+(defn- refuses-the-planted-link [dir]
+  (let [data (refusal dir (fs/path dir ".breto" "desktop" "entry.desktop"))]
+    (is (= :link-in-tree (:breto/problem data)))
+    (is (= (str (fs/path dir ".breto")) (:path data)))
+    (is (= "rwx------" (perms (path "elsewhere"))))
+    (is (empty? (fs/list-dir (path "elsewhere"))))))
+
+(deftest writing-never-follows-a-link-out-of-a-sealed-tree
+  (let [dir (planted!)]
+    (sealed/seal! dir)
+    (refuses-the-planted-link dir)
+    (is (sealed/sealed? dir))))
+
+(deftest writing-never-follows-a-link-out-of-an-open-tree
+  (refuses-the-planted-link (planted!)))
+
+(deftest writing-refuses-a-target-that-is-a-link
+  (let [dir (tree!)
+        target (fs/path dir ".breto" "desktop" "entry.desktop")]
+    (fs/create-dirs (fs/parent target))
+    (fs/create-sym-link target (path "outside"))
+    (sealed/seal! dir)
+    (let [before (perms (path "outside"))]
+      (is (= :link-in-tree (:breto/problem (refusal dir target))))
+      (is (= "o" (slurp (path "outside"))))
+      (is (= before (perms (path "outside")))))))
