@@ -65,40 +65,61 @@
   [stamp path]
   (fs/path (str stamp ".d") (subs (bdigest/sha256-hex (str path)) 0 16)))
 
+(defn mtimes
+  "The modification time of each present file of `inputs`, by path, or nil when
+  one of them cannot be read. Taken before the digest that decides whether a
+  stamp describes the files, so an edit after that digest leaves its file with
+  another time than the one taken here."
+  [{:keys [present]}]
+  (try
+    (into {} (map (juxt identity fs/last-modified-time)) present)
+    (catch java.io.IOException _ nil)))
+
+(defn- existing-mtimes
+  "The modification times of those present files of `inputs` that exist."
+  [{:keys [present]}]
+  (into {} (map (juxt identity fs/last-modified-time)) (filter fs/regular-file? present)))
+
 (defn mark!
-  "Gives each present file of `inputs` a marker beside `stamp` with the
-  file's modification time, so the shell test sees any other time, older
-  ones included."
-  [stamp {:keys [present]}]
-  (let [dir (fs/path (str stamp ".d"))]
-    (fs/delete-tree dir)
-    (fs/create-dirs dir)
-    (doseq [path present :when (fs/regular-file? path)
-            :let [m (marker stamp path)]]
-      (spit (str m) "")
-      (fs/set-last-modified-time m (fs/last-modified-time path)))))
+  "Gives each present file of `inputs` a marker beside `stamp` with the time
+  `times` holds for it, as `mtimes` took them, so the shell test sees any
+  other time, older ones included. A file without a time there gets no marker.
+  Without `times`, the markers carry the times the files have now."
+  ([stamp inputs] (mark! stamp inputs (existing-mtimes inputs)))
+  ([stamp {:keys [present]} times]
+   (let [dir (fs/path (str stamp ".d"))]
+     (fs/delete-tree dir)
+     (fs/create-dirs dir)
+     (doseq [path present
+             :let [time (get times path)]
+             :when time
+             :let [m (marker stamp path)]]
+       (spit (str m) "")
+       (fs/set-last-modified-time m time)))))
 
 (defn stamp!
   "Records `inputs`, taken with `loaded` when the project was read, as what
   the links of the project at `dir` were made from. The stamp replaces the
   old one atomically, so a tool running meanwhile reads one or the other. It
-  is written last, once the links are in place, and the markers of the
-  files' times after it. When the files changed since they were read, as an
+  is written last, once the links are in place, and the markers after it, with
+  the times the files had before their digest was compared: an edit from then
+  on differs from its marker. When the files changed since they were read, as an
   edit during a long install does, no stamp is written and the old one is
   removed, since it described links this run has just replaced: the next run
-  links again. A file that could not be hashed, read or recorded alike leaves
+  links again. A file that is missing or could not be hashed or read leaves
   the project without a stamp the same way. The caller holds the lock of the
   environment, so the links and the stamp come from the same run. Returns the
   stamp's path, or nil when there is none."
   [config dir inputs]
-  (let [stamp (stamp-path config dir)
+  (let [times (mtimes inputs)
+        stamp (stamp-path config dir)
         recorded (if (contains? inputs :digest) (:digest inputs) (digest inputs))]
-    (if (and recorded (= recorded (digest inputs)))
+    (if (and times recorded (= recorded (digest inputs)))
       (do
         (fs/create-dirs (fs/parent stamp))
         ;; A stamp lost in a crash only makes the next run link again.
         (bfs/atomic-write! (fs/absolutize stamp) recorded {:fsync? false})
-        (mark! stamp inputs)
+        (mark! stamp inputs times)
         (str stamp))
       (do (fs/delete-if-exists stamp) nil))))
 
@@ -113,12 +134,13 @@
 
 (defn touch!
   "Marks the stamp of the project at `dir` as current for `inputs`, files
-  rewritten with the content they had. The caller holds the lock of the
-  environment, as for stamp!."
-  [config dir inputs]
+  rewritten with the content they had. `times` are their `mtimes`, taken before
+  the fresh? that found the content unchanged. The caller holds the lock of
+  the environment, as for stamp!."
+  [config dir inputs times]
   (let [stamp (stamp-path config dir)]
     (fs/set-last-modified-time stamp (java.nio.file.attribute.FileTime/from (java.time.Instant/now)))
-    (mark! stamp inputs)))
+    (mark! stamp inputs times)))
 
 (defn stale-test
   "The sh condition true when the files of `inputs` may no longer match the
