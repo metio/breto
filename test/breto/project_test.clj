@@ -5,6 +5,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [breto.command :as command]
+            [breto.inputs :as inputs]
             [breto.proc :as proc]
             [breto.project :as project]
             [breto.run :as run]
@@ -312,6 +313,40 @@
       (is (= [(str (fs/path (bin-dir-of) "alpha")) "--version"] command))
       (is (= "1" (get env "BRETO_LINKED")))
       (is (= (str (fs/cwd)) (str dir))))))
+
+(deftest exec-renews-the-stamp-without-hiding-an-edit-made-meanwhile
+  (let [io (two-versions)
+        file (path "app" ".breto.edn")
+        write-at! (fn [data seconds]
+                    (write! "app" ".breto.edn" data)
+                    (fs/set-last-modified-time file (java.nio.file.attribute.FileTime/from
+                                                     (.plusSeconds (java.time.Instant/now) seconds))))
+        stale? (fn []
+                 (let [recorded (inputs/of-project {:dir (path "app") :files (project/files (path "app"))})
+                       stamp (fs/path (fs/parent (bin-dir-of)) "stamp")]
+                   (zero? (:exit @(process/process {:out :string :err :string}
+                                                   "sh" "-c" (inputs/stale-test recorded stamp))))))]
+    (write-at! {:packages ["alpha@1.0.0"]} -100)
+    (is (= 0 (:code (breto! io ["env" "--dir" (path "app")]))))
+    (is (not (stale?)))
+    (write-at! {:packages ["alpha@1.0.0"]} -50)
+    (is (stale?))
+    (let [set-time fs/set-last-modified-time
+          edited? (atom false)
+          {:keys [code err]}
+          (with-redefs [fs/set-last-modified-time
+                        (fn [f & args]
+                          (when (and (= "stamp" (str (fs/file-name f)))
+                                     (compare-and-set! edited? false true))
+                            (write! "app" ".breto.edn" {:packages ["alpha@2.0.0"]})
+                            (set-time file (java.nio.file.attribute.FileTime/from
+                                            (.plusSeconds (java.time.Instant/now) 100))))
+                          (apply set-time f args))]
+            (exec! io (atom [])))]
+      (is (= 0 code) err)
+      (is @edited?)
+      (is (= "1.0.0" (linked-version)))
+      (is (stale?)))))
 
 (deftest exec-follows-every-change-to-the-project-files
   (let [io (two-versions)

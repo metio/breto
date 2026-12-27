@@ -9,6 +9,7 @@
             [breto.project :as project]
             [breto.run :as run]
             [breto.support :as s :refer [path]]
+            [briko.fs :as bfs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))
 
@@ -304,3 +305,23 @@
     (write! "old" ".breto.edn" "{:packages [\"go\"]}")
     (age! (path "old" ".breto.edn") -200)
     (is (stale? recorded stamp) "an older modification time than the stamped one counts as a change")))
+
+(deftest an-edit-after-the-stamp-is-written-is-seen-by-the-shell-test
+  (doseq [[what load] [["inputs with the digest of their load" inputs/loaded]
+                       ["inputs without a digest" identity]]]
+    (testing what
+      (write! "app" ".breto.edn" "{}")
+      (age! (path "app" ".breto.edn") -100)
+      (let [c (cfg)
+            recorded (current "app")
+            stamp (inputs/stamp-path c (path "app"))
+            atomic bfs/atomic-write!
+            written (with-redefs [bfs/atomic-write! (fn [& args]
+                                                      (let [result (apply atomic args)]
+                                                        (write! "app" ".breto.edn" "{:packages [\"go\"]}")
+                                                        (age! (path "app" ".breto.edn") 100)
+                                                        result))]
+                      (inputs/stamp! c (path "app") (load recorded)))]
+        (is (= (str stamp) written))
+        (is (not (inputs/fresh? c (path "app") recorded)))
+        (is (stale? recorded stamp))))))
