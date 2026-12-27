@@ -870,9 +870,10 @@
                (nil? dir) 0
                (and (not revoked?)
                     (env/with-lock config dir
-                      #(when (inputs/fresh? config dir current)
-                         (inputs/touch! config dir current)
-                         true)))
+                      #(let [times (inputs/mtimes current)]
+                         (when (and times (inputs/fresh? config dir current))
+                           (inputs/touch! config dir current times)
+                           true))))
                0
                (not (= :allowed (trust/status (trust-store ctx) groups dir)))
                (throw (ex-info (str "the project files of " dir " changed and are not allowed")

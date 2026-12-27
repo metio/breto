@@ -9,6 +9,7 @@
             [breto.project :as project]
             [breto.run :as run]
             [breto.support :as s :refer [path]]
+            [briko.fs :as bfs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))
 
@@ -171,7 +172,7 @@
         (is (inputs/fresh? c (path "app") recorded))))
     (testing "touching renews the time and keeps the digest"
       (age! (inputs/stamp-path c (path "app")) -100)
-      (inputs/touch! c (path "app") recorded)
+      (inputs/touch! c (path "app") recorded (inputs/mtimes recorded))
       (is (inputs/fresh? c (path "app") recorded))
       (is (< (- (System/currentTimeMillis)
                 (.toMillis (fs/last-modified-time (inputs/stamp-path c (path "app")))))
@@ -304,3 +305,52 @@
     (write! "old" ".breto.edn" "{:packages [\"go\"]}")
     (age! (path "old" ".breto.edn") -200)
     (is (stale? recorded stamp) "an older modification time than the stamped one counts as a change")))
+
+(deftest an-edit-after-the-stamp-is-written-is-seen-by-the-shell-test
+  (doseq [[what load] [["inputs with the digest of their load" inputs/loaded]
+                       ["inputs without a digest" identity]]]
+    (testing what
+      (write! "app" ".breto.edn" "{}")
+      (age! (path "app" ".breto.edn") -100)
+      (let [c (cfg)
+            recorded (current "app")
+            stamp (inputs/stamp-path c (path "app"))
+            atomic bfs/atomic-write!
+            written (with-redefs [bfs/atomic-write! (fn [& args]
+                                                      (let [result (apply atomic args)]
+                                                        (write! "app" ".breto.edn" "{:packages [\"go\"]}")
+                                                        (age! (path "app" ".breto.edn") 100)
+                                                        result))]
+                      (inputs/stamp! c (path "app") (load recorded)))]
+        (is (= (str stamp) written))
+        (is (not (inputs/fresh? c (path "app") recorded)))
+        (is (stale? recorded stamp))))))
+
+(deftest touching-marks-the-times-taken-before-the-content-was-compared
+  (write! "app" ".breto.edn" "{}")
+  (age! (path "app" ".breto.edn") -100)
+  (let [c (cfg)
+        recorded (current "app")
+        stamp (inputs/stamp-path c (path "app"))]
+    (inputs/stamp! c (path "app") recorded)
+    (let [times (inputs/mtimes recorded)]
+      (is (inputs/fresh? c (path "app") recorded))
+      (inputs/touch! c (path "app") recorded times)
+      (is (not (stale? recorded stamp)))
+      (write! "app" ".breto.edn" "{:packages [\"go\"]}")
+      (age! (path "app" ".breto.edn") 100)
+      (inputs/touch! c (path "app") recorded times)
+      (is (stale? recorded stamp)))))
+
+(deftest a-present-file-missing-when-the-times-are-taken-leaves-no-stamp
+  (write! "app" ".breto.edn" "{}")
+  (let [c (cfg)
+        recorded (current "app")
+        stamp (inputs/stamp-path c (path "app"))]
+    (is (some? (inputs/stamp! c (path "app") recorded)))
+    (testing "even when it is back before the digest"
+      (with-redefs [inputs/mtimes (constantly nil)]
+        (is (nil? (inputs/stamp! c (path "app") recorded))))
+      (is (not (fs/exists? stamp))))
+    (fs/delete (path "app" ".breto.edn"))
+    (is (nil? (inputs/mtimes recorded)))))
