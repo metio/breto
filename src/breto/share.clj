@@ -140,48 +140,64 @@
            :when v]
        (str (when k (str k "=")) v "\n")))))
 
+(defn inside-file?
+  "Whether `file` resolves to a regular file inside `root`, following links
+  within it only."
+  [root file]
+  (let [real (when (fs/exists? file) (fs/real-path file))]
+    (boolean (and real (fs/regular-file? real) (.startsWith real (fs/real-path root))))))
+
 (defn write-desktop!
   "Writes the desktop entry of `pkg` into `version-dir` when the config wants
   one and its text differs from what is there, and deletes it when the config
   does not want one, so its link dangles and is removed. The command is
   looked up in `bin-paths`; without one, no entry is written. `program-of`
-  turns a command name into the path the entry starts."
+  turns a command name into the path the entry starts. Returns nil, or a
+  warning when a symbolic link in `version-dir` is on the way to the entry,
+  which is then neither written nor deleted."
   [config pkg version-dir current bin-paths program-of]
   (let [target (fs/path version-dir desktop-path)
         command (desktop-command pkg bin-paths)
         text (when (and (desktop-dir config pkg) command)
                (desktop-entry pkg (program-of command) current))]
-    (cond
-      (and text (not (and (fs/regular-file? target) (= text (slurp (str target))))))
-      (sealed/writing! version-dir target
-        #(do (fs/create-dirs (fs/parent target))
-             (fs/delete-if-exists target)
-             (spit (str target) text)))
+    (try
+      (cond
+        (and text (not (and (fs/regular-file? target) (= text (slurp (str target))))))
+        (sealed/writing! version-dir target
+          #(do (fs/create-dirs (fs/parent target))
+               (fs/delete-if-exists target)
+               (spit (str target) text)))
 
-      (and (nil? text) (fs/exists? target))
-      (sealed/writing! version-dir target
-        #(fs/delete target)))))
+        (and (nil? text) (fs/exists? target))
+        (sealed/writing! version-dir target
+          #(fs/delete target)))
+      nil
+      (catch clojure.lang.ExceptionInfo e
+        (if (= :link-in-tree (:breto/problem (ex-data e)))
+          (str "the desktop entry of " (:name pkg) " is neither written nor removed: " (ex-message e))
+          (throw e))))))
 
 (defn links
   "Link path -> target for the man pages, completions and desktop entry of
-  `pkg` that exist in `version-dir`, each target inside `current`."
+  `pkg` that exist in `version-dir`, each target inside `current`. A file
+  that resolves outside `version-dir` is left out."
   [{:keys [man-dir completion-dirs] :as config} pkg version-dir current]
   (concat
    (when man-dir
      (for [pattern (:man pkg)
            file (sort (fs/glob version-dir pattern))
            :let [section (man-section (str (fs/file-name file)))]
-           :when (and section (fs/regular-file? file))]
+           :when (and section (inside-file? version-dir file))]
        [(str (fs/path man-dir (str "man" section) (fs/file-name file)))
         (str (fs/path current (fs/relativize version-dir file)))]))
    (for [[shell dir] (sort completion-dirs)
          :let [spec (get-in pkg [:completions shell])
                rel (if (string? spec) spec (generated-path shell))]
-         :when (and spec (fs/regular-file? (fs/path version-dir rel)))]
+         :when (and spec (inside-file? version-dir (fs/path version-dir rel)))]
      [(str (fs/path dir ((link-name shell) (command pkg))))
       (str (fs/path current rel))])
    (when-let [dir (desktop-dir config pkg)]
-     (when (fs/regular-file? (fs/path version-dir desktop-path))
+     (when (inside-file? version-dir (fs/path version-dir desktop-path))
        [[(str (fs/path dir (str "breto-" (:name pkg) ".desktop")))
          (str (fs/path current desktop-path))]]))))
 

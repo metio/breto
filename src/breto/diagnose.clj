@@ -446,6 +446,12 @@
               "If it persists, upstream replaced the file after publishing the checksum; report it to the project."
               "Do not bypass this with --no-verify: a mismatch is exactly what verification exists to catch."]}))
 
+(defmethod explain :link-in-tree [{:keys [path root]} _]
+  {:summary (str "breto writes nothing through the symbolic link " path ".")
+   :facts [(str "The installed version is " root ".")]
+   :advice ["Uninstall the package and install it again."
+            "If the new installation has the link too, report it upstream."]})
+
 (defmethod explain :checksum-format [{:keys [checksum]} _]
   {:summary "The checksum does not look like a SHA or MD5 hash."
    :facts [(str "Got " checksum)]

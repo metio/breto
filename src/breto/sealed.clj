@@ -22,20 +22,24 @@
     (into [] (remove fs/sym-link?) (iterator-seq (.iterator s)))))
 
 (defn- permissions [path]
-  (set (Files/getPosixFilePermissions (fs/path path) (into-array LinkOption []))))
+  (set (Files/getPosixFilePermissions (fs/path path) (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))))
 
-(defn- set-permissions! [path perms]
+(defn- set-permissions!
+  "Follows a link at `path`, so callers leave links out."
+  [path perms]
   (Files/setPosixFilePermissions (fs/path path) (java.util.HashSet. ^java.util.Collection perms)))
 
 (defn- seal-one! [path]
-  (let [perms (permissions path)]
-    (when (seq (set/intersection perms write-bits))
-      (set-permissions! path (set/difference perms write-bits)))))
+  (when-not (fs/sym-link? path)
+    (let [perms (permissions path)]
+      (when (seq (set/intersection perms write-bits))
+        (set-permissions! path (set/difference perms write-bits))))))
 
 (defn- unseal-one! [path]
-  (let [perms (permissions path)]
-    (when-not (perms PosixFilePermission/OWNER_WRITE)
-      (set-permissions! path (conj perms PosixFilePermission/OWNER_WRITE)))))
+  (when-not (fs/sym-link? path)
+    (let [perms (permissions path)]
+      (when-not (perms PosixFilePermission/OWNER_WRITE)
+        (set-permissions! path (conj perms PosixFilePermission/OWNER_WRITE))))))
 
 (defn seal!
   "Takes the write permissions off every file and directory in the tree at
@@ -64,16 +68,23 @@
 (defn writing!
   "Runs `f`, which writes the file `target` inside the tree at `root`. A
   sealed tree has the directories on the way to `target` opened for it and
-  sealed again afterwards, together with what `f` wrote."
+  sealed again afterwards, together with what `f` wrote. Throws
+  :link-in-tree, before anything changes, when `root`, a directory on the
+  way or `target` is a symbolic link, sealed or not, since writing through
+  one could leave the tree."
   [root target f]
-  (if-not (sealed? root)
-    (f)
-    (let [dirs (chain root target)]
-      (run! unseal-one! (filter fs/directory? dirs))
-      (try
-        (f)
-        (finally
-          (run! seal-one! (filter #(fs/exists? % {:nofollow-links true}) (concat (reverse dirs) [target]))))))))
+  (let [dirs (chain root target)]
+    (when-let [link (first (filter fs/sym-link? (concat dirs [target])))]
+      (throw (ex-info (str link " is a symbolic link, so breto writes nothing through it")
+                      {:breto/problem :link-in-tree :path (str link) :root (str root)})))
+    (if-not (sealed? root)
+      (f)
+      (do
+        (run! unseal-one! (filter #(fs/directory? % {:nofollow-links true}) dirs))
+        (try
+          (f)
+          (finally
+            (run! seal-one! (filter #(fs/exists? % {:nofollow-links true}) (concat (reverse dirs) [target])))))))))
 
 (defn set-aside!
   "Renames the tree at `dir`, sealed or not, to `aside`, which must not exist,

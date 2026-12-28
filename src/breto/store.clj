@@ -147,7 +147,8 @@
   man pages, the completions and the desktop entry of the package resolve to. Links in the bin
   directory to commands `version` lacks are removed. A command or link may
   replace a link into the store, so the package listed last wins, but
-  nothing else. Returns warnings about the files left in the way."
+  nothing else. Returns warnings about the files left in the way and about a
+  desktop entry that could not be written or removed."
   [config {:keys [name links] :as pkg} bin-paths version]
   (let [dir (package-dir config name)
         current (fs/path dir current-link)
@@ -155,17 +156,18 @@
         claim! (fn [link target]
                  (if (and (fs/exists? link {:nofollow-links true}) (not (points-into? (fs/parent dir) link)))
                    (str link " exists and was not linked by breto, so " name " leaves it alone")
-                   (do (link! link target) nil)))]
-    (link! current version)
-    (share/write-desktop! config pkg (version-dir config name version) current bin-paths
-                          #(fs/path (:bin-dir config) %))
+                   (do (link! link target) nil)))
+        _ (link! current version)
+        desktop-warning (share/write-desktop! config pkg (version-dir config name version) current bin-paths
+                                              #(fs/path (:bin-dir config) %))]
     (when (fs/directory? (:bin-dir config))
       (doseq [link (fs/list-dir (:bin-dir config))
               :when (and (points-into? dir link)
                          (not (contains? bin-paths (str (fs/file-name link))))
                          (not (extra (str link))))]
         (fs/delete link)))
-    (-> (vec (keep identity (concat (for [[link path] bin-paths]
+    (-> (vec (keep identity (concat [desktop-warning]
+                                    (for [[link path] bin-paths]
                                       (claim! (fs/path (:bin-dir config) link) (fs/path current path)))
                                     (for [[link path] links]
                                       (claim! (fs/path (paths/expand-home (str link))) (fs/path current path))))))

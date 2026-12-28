@@ -9,7 +9,7 @@ breto installs prebuilt binaries from their upstream releases, keeps several ver
 
 ## Requirements
 
-breto runs on [babashka](https://babashka.org/), which the release executables carry inside them. It unpacks zip archives, plain or gzip-compressed tar archives and gzip-compressed single files itself; `.tar.xz`, `.tar.bz2` and `.tar.zst` need `tar` with `xz`, `bzip2` or `zstd`, and a bzip2- or zstd-compressed single file needs `bzip2` or `zstd`. Packages that require a sigstore signature, and every [published registry](#published-registries), need cosign; breto checks OpenPGP signatures itself. breto installs it itself when `cosign` is listed in `:packages`, and before a published registry when it finds none.
+breto runs on [babashka](https://babashka.org/), which the release executables carry inside them. It unpacks zip archives, plain or gzip-compressed tar archives and gzip-compressed single files itself; `.tar.xz`, `.tar.bz2` and `.tar.zst` need `tar` with `xz`, `bzip2` or `zstd`, and a bzip2- or zstd-compressed single file needs `bzip2` or `zstd`. An archive holding a symbolic link that leads out of it is refused, whichever program unpacks it, and breto writes nothing into an installed version through a symbolic link. Packages that require a sigstore signature, and every [published registry](#published-registries), need cosign; breto checks OpenPGP signatures itself. breto installs it itself when `cosign` is listed in `:packages`, and before a published registry when it finds none.
 
 ## Installation
 
