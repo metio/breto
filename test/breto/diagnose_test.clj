@@ -297,3 +297,7 @@
   (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :cargo-failed :package "foo" :command ["cargo" "install"] :output "error: linker failed"}) {})]
     (is (str/includes? (:summary d) "cargo failed to build foo"))
     (is (some #(str/includes? % "error: linker failed") (:facts d)))))
+
+(deftest a-link-inside-a-version-is-named
+  (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :link-in-tree :path "/store/tool/1.0.0/.breto" :root "/store/tool/1.0.0"}) {})]
+    (is (str/includes? (:summary d) "/store/tool/1.0.0/.breto"))))

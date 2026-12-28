@@ -332,3 +332,26 @@
       (is (= ["out"] (map #(str (fs/file-name %)) (fs/list-dir parent))) "the scratch directory is gone")
       (is (empty? (fs/list-dir out)))
       (finally (process/shell "chmod" "-R" "u+rwX" (str parent))))))
+
+(deftest a-refused-link-is-reported-when-the-archive-holds-a-read-only-directory
+  (let [src (path "ro-src")
+        read-only (fs/path src "release" "ro")
+        outside (path "outside")
+        parent (path "parent")
+        out (path "parent" "out")
+        mode #(fs/posix->str (fs/posix-file-permissions %))]
+    (fs/create-dirs read-only)
+    (spit (str (fs/path read-only "file")) "x\n")
+    (fs/create-dirs outside)
+    (fs/create-sym-link (fs/path src "release" ".breto") (str outside))
+    (doseq [dir [read-only outside]] (fs/set-posix-file-permissions dir "r-xr-xr-x"))
+    (try
+      (let [file (gnu-tar! (path "ro.tar.xz") "--xz" "--directory" (str src) "release")
+            data (problem #(unpack! file out 1))]
+        (is (= :unpack-failed (:breto/problem data)))
+        (is (= [".breto"] (:escaping data)))
+        (is (not-any? #(str/starts-with? (str (fs/file-name %)) ".unpack-") (fs/list-dir parent)))
+        (is (= "r-xr-xr-x" (mode outside))))
+      (finally
+        (process/shell {:continue true} "chmod" "-R" "u+rwX" (str src) (str parent))
+        (fs/set-posix-file-permissions outside "rwxr-xr-x")))))
