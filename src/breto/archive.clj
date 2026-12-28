@@ -121,10 +121,20 @@
          sort
          vec)))
 
+(defn- open-tree!
+  "Gives the owner access to everything in the scratch tree at `root`, so it
+  can be deleted whatever modes the archive asked for. chmod -R changes no
+  target of a link it meets. A failure is ignored, since the refusal about to
+  be thrown matters more."
+  [root]
+  (try
+    (proc/run-command ["chmod" "-R" "u+rwX" (str root)])
+    (catch Exception _ nil)))
+
 (defn- check-links!
   "Throws :unpack-failed when the tree at `root`, unpacked from `file` by the
   tar program, holds a symbolic link that leads out of it, or a directory
-  that cannot be read to look for one."
+  that cannot be read to look for one. The tree is made deletable first."
   [file root]
   (let [file-name (str (fs/file-name file))
         problem (fn [message data cause]
@@ -138,11 +148,11 @@
                   ;; a class babashka cannot name
                   (if-let [io (some #(when (instance? java.io.IOException %) %) [e (ex-cause e)])]
                     (do
-                      ;; a directory its owner cannot read could not be deleted either
-                      (proc/run-command ["chmod" "-R" "u+rwX" (str root)])
+                      (open-tree! root)
                       (throw (problem (str "the unpacked tree cannot be checked for symbolic links: " io) nil io)))
                     (throw e))))]
     (when-let [link (first links)]
+      (open-tree! root)
       (throw (problem (str "the symbolic link \"" link "\" points outside the root") {:escaping links} nil)))))
 
 (defn- unpack-tar!
