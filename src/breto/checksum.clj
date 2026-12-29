@@ -17,8 +17,9 @@
   - keeps verifying entries without a kind the way they are verified today,
   - records the kind beside the hash in the store's metadata too, from which
     lock files are rewritten,
-  - never gives the entries of breto and cosign a kind, so that an old breto
-    can always update itself."
+  - never gives the entries of breto, cosign and the published registries a
+    kind: an old breto checks all three before a newer one takes the run over,
+    so it could not update itself otherwise."
   #{})
 
 (defn unknown-kind?

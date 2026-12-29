@@ -227,3 +227,21 @@
     (is (= 0 (:code (breto! io "lock" (path "shared")))))
     (is (= {"alpha@0.9.0" (here {:sha256 (hash "0.9.0") :hash-kind "invented" :asset "alpha"})}
            (:entries (lockfile/read-lock (path "shared" "breto.lock")))))))
+
+(deftest an-unknown-kind-under-one-named-platform-refuses-before-any-request
+  (let [{:keys [io requests]} (world)
+        other (first (remove #{(platform/detect)} (sort platform/known)))
+        file (path "shared" "breto.lock")]
+    (group! ["alpha@0.9.0"])
+    (spit file (pr-str {"alpha@0.9.0" {:platforms {other {:sha256 "ab" :hash-kind "invented" :asset "alpha"}}}}))
+    (let [before (slurp file)
+          {:keys [code out]} (breto! io "lock" (path "shared") "--platforms" (str (platform/detect) "," other))]
+      (is (= 1 code) out)
+      (is (str/includes? out refusal) out)
+      (is (= [] @requests))
+      (is (= before (slurp file)))
+      (is (not (fs/exists? (path "store" "alpha")))))
+    (testing "a platform that is not named refuses nothing and keeps its kind"
+      (is (= 0 (:code (breto! io "lock" (path "shared")))))
+      (is (= {:sha256 "ab" :hash-kind "invented" :asset "alpha"}
+             (get-in (lockfile/read-lock file) [:entries "alpha@0.9.0" :platforms other]))))))

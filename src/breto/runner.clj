@@ -27,8 +27,7 @@
             [breto.store :as store]
             [breto.takeover :as takeover]
             [breto.token :as token]
-            [briko.terminal :as terminal]
-            [briko.version :as version]))
+            [briko.terminal :as terminal]))
 
 (defn network
   "The network operations for `config`: HTTP, the GitHub token from the
@@ -140,7 +139,8 @@
   registry is read from its active release, and its package comes first in
   :packages. One not installed yet is left out with a warning, except under
   the commands that install it first; until then their :packages holds only
-  what loads. A definition that does not load is left out with a warning,
+  what loads, marked with :unread-packages? in the config when that leaves a
+  group out. A definition that does not load is left out with a warning,
   so the other packages, breto itself among them, can still be installed.
   A project command reads only the definitions `reachable` names. doctor
   runs without a registry when it fails to load, since diagnosing that is
@@ -175,7 +175,7 @@
                      (update :config #(try (configured (expand %) groups)
                                            (catch clojure.lang.ExceptionInfo e
                                              (if (and (seq missing) (needs-registries? command))
-                                               (configured (assoc % :packages (vec names)) groups)
+                                               (assoc (configured (assoc % :packages (vec names)) groups) :unread-packages? true)
                                                (throw e))))))))]
     (case command
       "report" ctx
@@ -221,12 +221,18 @@
   "Rewrites the lock file, when one is configured, after a command changed the
   store. A dry run changed nothing, and sync follows the lock file, so
   rewriting it from the store would undo the versions sync failed to
-  install. A failure to write it is
+  install. While the groups of a registry that is not installed are unknown,
+  the configured packages are too, and rewriting the file would drop their
+  entries, so it stays as it is. A failure to write it is
   reported but does not fail the command."
   [{:keys [config opts registry] :as ctx} command]
   (when-let [path (when-not (or (:dry-run opts) (= "sync" command)) (:lockfile config))]
-    (try (when (lockfile/write! path config registry)
-           (commands/locked! ctx command path))
+    (try (if (:unread-packages? config)
+           (binding [*out* *err*]
+             (println (str "[WARN] left the lock file " path
+                           " as it is, since the groups of a registry that is not installed are unknown")))
+           (when (lockfile/write! path config registry)
+             (commands/locked! ctx command path)))
          (catch Exception e
            (binding [*out* *err*]
              (println (str "[WARN] could not update the lock file " path ": " (ex-message e))))))))
@@ -261,46 +267,42 @@
     ctx))
 
 (defn- work-left?
-  "Whether `command` with `args` does anything after installing breto."
-  [{:keys [config published]} command args]
+  "Whether `command` with `args` does anything after installing the registries
+  and breto."
+  [command args]
   (or (= "sync" command)
       (empty? args)
-      (some #(not= "breto" (first (batch/split-spec %))) args)
-      (some #(nil? (store/current-version config %)) published)))
+      (some #(not= "breto" (first (batch/split-spec %))) args)))
 
-(defn- warn-outdated
-  "`results` with a warning on breto when a continuation installed a breto
-  newer than itself, which it cannot hand over to."
-  [{:keys [continued? running]} results]
-  (for [{:keys [package status version] :as result} results]
-    (if (and continued? running (= "breto" package) (= :installed status) (version/older? running version))
-      (update result :warnings (fnil conj [])
-              (str "breto " running " finishes this run; if a package fails its lock check, run breto update again"))
-      result)))
-
-(defn- breto-first
-  "`ctx` after installing breto, when there is any to install, its results
-  added to :registry-results. :takeover names the version that has to finish
-  the run."
-  [ctx command args]
-  (let [results (warn-outdated ctx (commands/install-breto ctx command args))
-        breto (last (filter #(= "breto" (:package %)) results))]
-    (cond-> (update ctx :registry-results #(into (vec %) results))
-      (and breto (takeover/due? ctx breto) (work-left? ctx command args))
-      (assoc :takeover (:version breto)))))
+(defn- with-takeover
+  "`ctx` with :takeover, the :version and handover :id of the breto that has to
+  finish the run. When the handover cannot be written, this breto goes on and
+  its result says so."
+  [{:keys [running registry-results] :as ctx} command {:keys [version]}]
+  (let [{:keys [id error]} (takeover/prepare! command registry-results)]
+    (if id
+      (assoc ctx :takeover {:version version :id id})
+      (let [warning (str "breto " running " finishes this run, since " error
+                         "; if a package fails its lock check, run breto " command " again")]
+        (assoc ctx :registry-results
+               (mapv #(cond-> % (= "breto" (:package %)) (update :warnings (fnil conj []) warning))
+                     registry-results))))))
 
 (defn- prepared
-  "`ctx` after installing what comes before the packages of `command`: under
-  update and sync breto, then the published registries, then breto again when
-  those pin another version of it. With :takeover set, the rest is left to the
+  "`ctx` after installing what comes before the packages of `command`: the
+  published registries, and under update and sync breto, by the definition,
+  pins and revocations those hold. With :takeover set, the rest is left to the
   breto just installed."
   [ctx command args]
   (if-not (installs-registries command)
     (registries-first ctx command args)
-    (let [ctx (breto-first (continuing ctx command) command args)]
-      (if (:takeover ctx)
-        ctx
-        (breto-first (registries-first ctx command args) command args)))))
+    (let [ctx (registries-first (continuing ctx command) command args)
+          results (commands/install-breto ctx command args)
+          breto (last (filter #(= "breto" (:package %)) results))
+          ctx (update ctx :registry-results #(into (vec %) results))]
+      (if (and breto (takeover/due? ctx breto) (work-left? command args))
+        (with-takeover ctx command breto)
+        ctx))))
 
 (defn- handed-over
   "Lets the breto :takeover names finish `command`, with the store lock free.
@@ -308,17 +310,15 @@
   and lock file included. Otherwise nothing further is installed, and the run
   ends here as a failed one, with its exit code."
   [{:keys [config registry registry-results running takeover argv hook-session] :as ctx} command]
-  (let [program (commands/breto-file config registry takeover)
-        {:keys [taken? exit] :as outcome} (if program
-                                            (takeover/hand-over! {:program program :argv argv :command command
-                                                                  :results registry-results})
-                                            {:error "its program is missing from the store"})]
+  (let [{:keys [version id]} takeover
+        program (commands/breto-file config registry version)
+        {:keys [taken? exit] :as outcome} (takeover/hand-over! program argv id)]
     (if taken?
       (do (hooks/forget! hook-session)
           {:exit exit})
       (let [previous {:version running :file (commands/breto-file config registry running)}
             failed (commands/takeover-failed! ctx command (merge (select-keys outcome [:exit :error])
-                                                                 {:command command :version takeover
+                                                                 {:command command :version version
                                                                   :program program :previous previous}))]
         (store/with-store-lock config announce-wait #(record-lock! ctx command))
         (batch/finish! command (into (vec registry-results) failed))))))

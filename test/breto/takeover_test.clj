@@ -77,14 +77,16 @@
 
 (defn- toolchains
   "The release `version` of the published registry acme/toolchains, whose
-  group @base has `members`."
-  [version members]
+  group @base has `members`, with `breto` as its overlay of breto's
+  definition."
+  [version members & [breto]]
   (let [tree (path (str "toolchains-" version))
         archive (path "files" (str "toolchains-" version ".tar.gz"))]
     (run! fs/create-dirs [tree (path "files")])
     (spit (str (fs/path tree "@base.edn")) (pr-str {:members members}))
+    (spit (str (fs/path tree "breto.edn")) (pr-str (or breto {})))
     ;; bsdtar reads an argument beginning with @ as an archive to include
-    (process/shell {:dir tree} "tar" "-czf" archive "./@base.edn")
+    (process/shell {:dir tree} "tar" "-czf" archive "./@base.edn" "./breto.edn")
     {:repo "toolchains" :version version
      :assets {(str "toolchains-" version ".tar.gz") archive
               (str "toolchains_" version "_SHA256SUMS")
@@ -93,15 +95,17 @@
 (defn- world!
   "breto 1.0.0, 2.0.0 and 3.0.0, 2.0.0 being the latest and running `program`
   when given, tool 1.0.0, and `published`, releases of acme/toolchains, the
-  last being the latest. breto 1.0.0 is installed."
+  last being the latest. The download of breto 2.0.0 is named `asset`. breto
+  1.0.0 is installed."
   ([] (world! nil []))
-  ([program published]
+  ([program published] (world! program published "breto"))
+  ([program published asset]
    (doseq [name ["breto" "tool"]]
      (s/define! name {:source {:github (str "acme/" name)} :tag-prefix "" :asset name :verify false}))
    (let [files (released (into [{:repo "tool" :version "1.0.0" :assets {"tool" (s/file! "tool" "#!/bin/sh\necho tool\n")}}
                                 {:repo "breto" :version "1.0.0" :assets {"breto" (s/file! "breto-1.0.0" "#!/bin/sh\necho 1\n")}}
                                 {:repo "breto" :version "2.0.0"
-                                 :assets {"breto" (s/file! "breto-2.0.0" (or program (breto-program "2.0.0")))}}
+                                 :assets {asset (s/file! "breto-2.0.0" (or program (breto-program "2.0.0")))}}
                                 {:repo "breto" :version "3.0.0" :assets {"breto" (s/file! "breto-3.0.0" (breto-program "3.0.0"))}}]
                                published))
          latest (fn [repo version] [(str "https://github.com/acme/" repo "/releases/latest") (str "{\"tag_name\":\"" version "\"}")])]
@@ -113,6 +117,8 @@
                                               (str "{\"tag_name\":\"" version "\",\"assets\":["
                                                    (str/join "," (for [asset (keys assets)] (str "{\"name\":\"" asset "\"}"))) "]}")]))
                                   (into {} [(latest "tool" "1.0.0") (latest "breto" "2.0.0")])
+                                  {"https://api.github.com/repos/acme/breto/releases?per_page=100"
+                                   "[{\"tag_name\":\"2.0.0\"},{\"tag_name\":\"1.0.0\"}]"}
                                   (when-let [{:keys [version]} (last published)]
                                     (into {} [(latest "toolchains" version)])))})))
    (s/breto! {} ["install" "breto@1.0.0"] {:io (network "setup")})))
@@ -225,39 +231,103 @@
    :registries [(path "packages") {:github "acme/toolchains" :signature false}]})
 
 (defn- installs-toolchains!
-  "Installs `release` of acme/toolchains, then publishes `newer` beside it."
-  [release newer]
+  "Installs `release` of acme/toolchains, then publishes `newer` beside it,
+  with the download of breto 2.0.0 named `asset`."
+  [release newer & [asset]]
   (world! nil [release])
   (binding [*err* (java.io.StringWriter.)]
     (s/breto! {:registries (:registries (with-toolchains)) :packages []} ["update"] {:io (network "setup")}))
   (is (= (:version release) (active registry)))
-  (world! nil [release newer]))
+  (world! nil [release newer] (or asset "breto")))
 
-(deftest the-new-breto-installs-the-published-registries
+(defn- downloads
+  "The downloads of the run under test, each with the process that made it."
+  []
+  (remove #(str/starts-with? % "setup") (lines "downloads")))
+
+(deftest the-registries-come-first-then-breto-then-the-takeover
   (installs-toolchains! (toolchains "2026.1.1" ["tool"]) (toolchains "2026.2.1" ["tool@1.0.0"]))
   (let [{:keys [code out]} (breto! (with-toolchains) ["update"])]
     (is (= 0 code) (str out (new-log))))
   (is (= ["2.0.0"] (lines "starts")))
   (is (= "2026.2.1" (active registry)))
-  (is (= ["old 2.0.0/breto"] (filter #(str/starts-with? % "old") (lines "downloads"))))
-  (is (some #(str/starts-with? % "new 2026.2.1/") (lines "downloads"))))
+  (is (= "old 2.0.0/breto" (last (butlast (downloads)))))
+  (is (every? #(str/starts-with? % "old 2026.2.1/") (drop-last 2 (downloads))))
+  (is (= ["new 1.0.0/tool"] (filter #(str/starts-with? % "new") (downloads))))
+  (is (= [[registry "2026.2.1" :installed] ["breto" "2.0.0" :installed] ["tool" "1.0.0" :installed]]
+         (outcomes (last-run "update")))
+      "nothing the old process installed is installed or counted again"))
+
+(deftest a-breto-revoked-by-the-registries-of-the-same-update-never-runs
+  (installs-toolchains! (toolchains "2026.1.1" ["tool"])
+                        (toolchains "2026.2.1" ["tool"] {:revoked {"2.0.0" "published by an attacker"}}))
+  (let [{:keys [code out]} (breto! (with-toolchains) ["update"])]
+    (is (= 0 code) (str out (new-log))))
+  (is (= [] (lines "starts")))
+  (is (= "1.0.0" (active "breto")))
+  (is (= "1.0.0" (active "tool")))
+  (is (not-any? #(str/includes? % "2.0.0/") (downloads))))
+
+(deftest a-definition-of-breto-corrected-by-the-same-update-is-used
+  (installs-toolchains! (toolchains "2026.1.1" ["tool"]) (toolchains "2026.2.1" ["tool"] {:asset "renamed"}) "renamed")
+  (let [{:keys [code out]} (breto! (with-toolchains) ["update"])]
+    (is (= 0 code) (str out (new-log))))
+  (is (= "2.0.0" (active "breto")))
+  (is (= ["2.0.0"] (lines "starts"))))
 
 (deftest a-pin-that-arrives-with-the-registries-starts-the-new-breto-once
   (installs-toolchains! (toolchains "2026.1.1" ["breto@1.0.0" "tool"]) (toolchains "2026.2.1" ["breto@2.0.0" "tool"]))
   (let [{:keys [code out]} (breto! (assoc (with-toolchains) :packages ["@base"]) ["update"])]
     (is (= 0 code) (str out (new-log))))
   (is (= ["2.0.0"] (lines "starts")))
-  (is (= [["breto" "1.0.0" :current] [registry "2026.2.1" :installed] ["breto" "2.0.0" :installed] ["tool" "1.0.0" :installed]]
-         (outcomes (last-run "update")))
-      "nothing the old process installed is installed or counted again"))
+  (is (= [[registry "2026.2.1" :installed] ["breto" "2.0.0" :installed] ["tool" "1.0.0" :installed]]
+         (outcomes (last-run "update")))))
 
-(deftest a-continuation-installs-a-newer-breto-without-starting-it
+(deftest only-the-version-the-new-registries-pin-is-installed-and-started
   (installs-toolchains! (toolchains "2026.1.1" ["breto" "tool"]) (toolchains "2026.2.1" ["breto@3.0.0" "tool"]))
   (let [{:keys [code out]} (breto! (assoc (with-toolchains) :packages ["@base"]) ["update"])]
     (is (= 0 code) (str out (new-log))))
-  (is (= ["2.0.0"] (lines "starts")))
+  (is (= ["3.0.0"] (lines "starts")))
   (is (= "3.0.0" (active "breto")))
-  (is (str/includes? (new-log) "[WARN] breto: breto 2.0.0 finishes this run")))
+  (is (not-any? #(str/includes? % "2.0.0/") (downloads))))
+
+(deftest a-failed-takeover-keeps-the-entries-of-the-lock-file
+  (doseq [args [["update"] ["update" "breto" "tool"] ["update" "breto"]]
+          installable? [true false]]
+    (testing (str args (if installable? ", the registry installs" ", the registry cannot be downloaded"))
+      (s/with-root
+        #(let [release (toolchains "2026.1.1" ["tool"])]
+           (world! "#!/bin/sh\nexit 3\n" [(cond-> release (not installable?) (assoc :assets {}))])
+           (spit (path "machine.lock") (pr-str {"breto" {:version "1.0.0"} "tool" {:version "1.0.0"}}))
+           (let [before (slurp (path "machine.lock"))
+                 {:keys [code out]} (breto! (with-toolchains) args)]
+             (is (= (if (and installable? (= ["update" "breto"] args)) 0 1) code) out)
+             (if installable?
+               (is (= [["breto" "2.0.0"] ["tool" "1.0.0"]]
+                      (map (juxt key (comp :version val)) (dissoc (:entries (lockfile/read-lock (path "machine.lock"))) registry))))
+               (do (is (= before (slurp (path "machine.lock"))))
+                   (is (str/includes? out "left the lock file") out)
+                   (is (not-any? (fn [hook] (str/includes? hook "locked")) (lines "hooks")))))))))))
+
+(deftest a-handover-that-cannot-be-written-leaves-the-run-to-the-old-breto
+  (doseq [command ["update" "sync"]]
+    (testing command
+      (s/with-root
+        #(do (world!)
+             (spit (path "machine.lock")
+                   (pr-str {"breto" (assoc (everywhere {:sha256 (s/sha256 (path "files" "breto-2.0.0"))}) :version "2.0.0")
+                            "tool" (assoc (everywhere {:sha256 (tool-hash)}) :version "1.0.0")}))
+             ;; a file in its place, since a mode would not stop root
+             (fs/delete-tree (path "state"))
+             (spit (path "state") "")
+             (let [{:keys [code out]} (breto! {} [command])]
+               (is (= 0 code) out)
+               (is (str/includes? out "[WARN] breto: breto 1.0.0 finishes this run, since the handover file") out)
+               (is (str/includes? out (str "run breto " command " again")))
+               (is (not (str/includes? out "use breto")) "nothing is wrong with the new breto"))
+             (is (= "2.0.0" (active "breto")))
+             (is (= "1.0.0" (active "tool")))
+             (is (= [] (lines "starts"))))))))
 
 (deftest failures-of-both-processes-count
   (testing "a package that fails in the new process"

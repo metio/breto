@@ -975,38 +975,33 @@
            {:version version :verify? (:verify opts true)})))
 
 (defn- wanted-breto
-  "[SPEC VERSION] of breto when `command` with `args` installs it, VERSION nil
-  for the latest release, else nil. A group that is not loaded yet and a lock
-  file that does not read count as not naming breto; the command itself
-  reports them."
+  "The spec of breto when `command` with `args` installs it, else nil. A group
+  that is not loaded and a lock file that does not read count as not naming
+  breto; the command itself reports them."
   [{:keys [config groups]} command args]
   (try
     (if (= "sync" command)
       (when-let [version (when (:lockfile config) (get-in (lockfile/read-lock (:lockfile config)) [:entries "breto" :version]))]
-        [(str "breto@" version) version])
-      (when-let [spec (first (filter #(= "breto" (first (batch/split-spec %)))
-                                     (if (seq args) (groups/expand groups args) (:packages config))))]
-        [spec (or (second (batch/split-spec spec)) (get-in config [:pins "breto"]))]))
+        (str "breto@" version))
+      (first (filter #(= "breto" (first (batch/split-spec %)))
+                     (if (seq args) (groups/expand groups args) (:packages config)))))
     (catch clojure.lang.ExceptionInfo _ nil)))
 
 (defn install-breto
-  "Installs breto ahead of everything else `command`, update or sync, installs,
-  so that the rest can be checked by the version the run ends up with. The
+  "Installs breto ahead of the other packages `command`, update or sync,
+  installs, so that they can be checked by the version the run ends up with. The
   options are those the command itself would use. Returns the install results,
   nil when there is nothing to do: under a dry run, when the run does not
   install breto or no definition of it is loaded, and when :registry-results
-  hold it at the version wanted. A second call therefore only acts when the
-  registries installed in between pin another version.
+  hold it already, which the process this one continues installed.
 
   cosign comes before breto on a host without one, since it checks breto's
   signature, but only when the run keeps it: gc and sync would remove it
   again otherwise."
   [{:keys [config registry io opts published registry-results] :as ctx} command args]
-  (let [[spec version] (when-not (:dry-run opts) (wanted-breto ctx command args))
-        before (last (filter #(= "breto" (:package %)) registry-results))
+  (let [spec (when-not (:dry-run opts) (wanted-breto ctx command args))
         pkg (get registry "breto")]
-    (when (and spec pkg (not (:unsupported pkg))
-               (or (nil? before) (and version (not (:locked opts)) (not= :failed (:status before)) (not= version (:version before)))))
+    (when (and spec pkg (not (:unsupported pkg)) (not ((done registry-results) "breto")))
       (let [entries (when (= "sync" command) (:entries (lockfile/read-lock (:lockfile config))))
             cosign? (and (get registry "cosign") (nil? (signature/locate config (which io)))
                          (not ((done registry-results) "cosign"))
@@ -1572,7 +1567,8 @@
   beside the active ones, and the downloads of other platforms are verified
   and hashed without being installed. Each one an existing entry lists must
   match it, so a release that changed upstream fails instead of being locked
-  anew. The hashes of platforms not named stay. Entries of versions no group
+  anew; an entry of a kind this breto cannot verify, for any named platform,
+  fails the command before any request. The hashes of platforms not named stay. Entries of versions no group
   pins any more are dropped. --check only reports whether the file is up to
   date."
   [{:keys [config groups registry opts io] :as ctx} [dir & more]]
@@ -1593,6 +1589,23 @@
                           (or (shared? pkg) (and (some #{here} platforms) (not (:unsupported pkg)))))
                        specs)
         before (lockfile/read-lock path)
+        ;; checked for every named platform up front, so that a refusal on one
+        ;; comes before the downloads of the others
+        unknown (into {} (for [spec specs
+                               p platforms
+                               :let [pkg (package/for-platform (pkg-of spec) p)
+                                     hashes (lockfile/hashes (get (:entries before) spec) pkg)]
+                               :when (and (not (:unsupported pkg)) (checksum/unknown-kind? hashes))]
+                           [spec [hashes pkg]]))
+        refused (when (seq unknown)
+                  (batch/run-batch io (vec (sort (keys unknown)))
+                                   (fn [spec]
+                                     (let [[hashes pkg] (unknown spec)]
+                                       (checksum/known-kind! hashes (:name pkg) (second (batch/split-spec spec))
+                                                             {:platform (:platform pkg)})))
+                                   (tracker ctx "lock")))
+        specs (if refused [] specs)
+        local (if refused [] local)
         results (install-results ctx "lock" local (fn [_ version] {:version version :activate? false :verify? (:verify opts true)
                                                                    :relock-modules? true}))
         foreign (for [spec specs
@@ -1608,7 +1621,7 @@
                                              (foreign-hash ctx pkg (second (batch/split-spec spec))
                                                            (lockfile/hashes (get (:entries before) spec) pkg))))
                                          (tracker ctx "lock"))
-        all-results (into results foreign-results)
+        all-results (-> (vec refused) (into results) (into foreign-results))
         failed? (some #(= :failed (:status %)) all-results)
         local? (set local)
         entries (into {} (for [spec specs

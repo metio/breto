@@ -73,32 +73,37 @@
             (fs/delete file)
             handed))))))
 
-(defn hand-over!
-  "Starts `program` with the arguments `argv` and this process's streams to
-  finish the run of `command`, whose `results` so far it gets, and waits for
-  it. The store lock must be free, since the program takes it. Returns
-  {:taken? true :exit n} when it took the run over, {:exit n} when it ended
-  before that and {:error text} when it could not be started.
+(defn prepare!
+  "Writes the handover file for a run of `command` with the `results` so far.
+  Returns {:id ID}, or {:error text} when it could not be written.
 
   The file is a format between two versions of breto, always read by the newer
   one: every later breto keeps reading :format 1 and ignores keys it does not
   know."
-  [{:keys [program argv command results]}]
+  [command results]
   (let [id (str (random-uuid))
-        file (file id)
-        unwritable (try
-                     (fs/create-dirs (fs/parent file))
-                     (bfs/atomic-write! (fs/absolutize file) (pr-str {:format 1 :command command :results (vec results)}))
-                     nil
-                     (catch Exception e (str "the handover file " file " could not be written: " (ex-message e))))]
-    (if unwritable
-      {:error unwritable}
-      (try
-        (flush)
-        (let [{:keys [exit launched? err]} (bprocess/run (into [(str program)] (map str) argv)
+        file (file id)]
+    (try
+      (fs/create-dirs (fs/parent file))
+      (bfs/atomic-write! (fs/absolutize file) (pr-str {:format 1 :command command :results (vec results)}))
+      {:id id}
+      (catch Exception e {:error (str "the handover file " file " could not be written: " (ex-message e))}))))
+
+(defn hand-over!
+  "Starts `program` with `argv` and this process's streams to finish the run of
+  the handover file `id`, and waits for it, with the store lock free. Returns
+  {:taken? true :exit n}, {:exit n} when it ended before it took the run over
+  and {:error text} when it could not be started, `program` nil included."
+  [program argv id]
+  (let [file (file id)]
+    (try
+      (flush)
+      (let [{:keys [exit launched? err]} (if program
+                                           (bprocess/run (into [(str program)] (map str) argv)
                                                          {:in :inherit :out :inherit :err :inherit :timeout-ms :none
-                                                          :extra-env {variable id}})]
-          (cond (not launched?) {:error (str/trim (str err))}
-                (fs/exists? file) {:exit exit}
-                :else {:taken? true :exit exit}))
-        (finally (fs/delete-if-exists file))))))
+                                                          :extra-env {variable id}})
+                                           {:err "its program is missing from the store"})]
+        (cond (not launched?) {:error (str/trim (str err))}
+              (fs/exists? file) {:exit exit}
+              :else {:taken? true :exit exit}))
+      (finally (fs/delete-if-exists file)))))
