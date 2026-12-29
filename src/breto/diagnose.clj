@@ -679,6 +679,21 @@
    :facts []
    :advice ["Run breto profile --clear to start over, then select the options again."]})
 
+(defmethod explain :unknown-hash-kind [{:keys [package kind]} _]
+  {:summary (str "This breto cannot verify the lock entry of " package "; a newer breto wrote it.")
+   :facts [(str "The entry holds a hash of the kind " (pr-str kind) ".")]
+   :advice ["Run breto update breto, then run this command again."]})
+
+(defmethod explain :takeover-failed [{:keys [version program previous exit error command]} _]
+  {:summary (str "breto " version " was installed, and it " (if error "did not start" "ended before it took over")
+                 ", so the rest of breto " command " did not run.")
+   :facts (cond-> []
+            program (conj (str "Program: " program))
+            true (conj (if error (str "Error: " error) (str "Exit code: " exit))))
+   ;; the breto on PATH is the one that does not work
+   :advice [(str "Go back to the version that ran until now with " (or (:file previous) "its program in the store")
+                 " use breto " (:version previous) ", then run breto " command " again.")]})
+
 (defmethod explain :store-busy [{:keys [pid]} _]
   {:summary (str "A version of this project has to be installed, and another breto run (process " pid ") holds the store.")
    :facts []

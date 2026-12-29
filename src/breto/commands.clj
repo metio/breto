@@ -224,6 +224,8 @@
                                _ (when (and unlocked? (:require-locked config))
                                    (throw (ex-info (str name " " version " is in no lock file of the registry directories, and :require-locked is set")
                                                    {:breto/problem :not-locked :package name :version version})))
+                               ;; the kind describes the hash beside it, so it goes with a hash the options replace
+                               locked (cond-> locked (:expect-sha256 options) (dissoc :hash-kind))
                                options (cond-> (into (or locked {}) (remove (comp nil? val)) (dissoc options ::pinned))
                                          (= :go (package/source-kind pkg)) (assoc :go (tool "go"))
                                          (= :pypi (package/source-kind pkg)) (assoc :uv (tool "uv"))
@@ -931,6 +933,11 @@
             (println (str "[WARN] project " (:dir p) " keeps its links: " (ex-message e)))))))
     (vec results)))
 
+(defn- done
+  "The packages of `results`, which a command installed before the rest."
+  [results]
+  (set (map :package results)))
+
 (defn install-registries
   "Installs the releases of the published registries `names`, under sync the
   version the lock file lists, else the pinned or latest one. A latest release
@@ -938,10 +945,11 @@
   latest could otherwise bring back the revocations and lock hashes of an old
   signed one. Their checksums are signed, so on a host without cosign the
   built-in cosign comes first. Returns the install results."
-  [{:keys [config opts registry io] :as ctx} command names]
+  [{:keys [config opts registry io registry-results] :as ctx} command names]
   (let [path (:lockfile config)
         entries (when (and (= "sync" command) path (fs/exists? path)) (:entries (lockfile/read-lock path)))
-        cosign? (and (seq names) (get registry "cosign") (nil? (signature/locate config (which io))))]
+        cosign? (and (seq names) (get registry "cosign") (nil? (signature/locate config (which io)))
+                     (not ((done registry-results) "cosign")))]
     (install-results ctx command (cond->> (vec names) cosign? (into ["cosign"]))
                      (fn [name _]
                        (if-let [entry (get entries name)]
@@ -950,6 +958,79 @@
                          (merge {:version (get-in config [:pins name]) :verify? (:verify opts true)
                                  :at-least (store/current-version config name)}
                                 (locked ctx name)))))))
+
+(defn- update-options
+  "The install! options of a package under update: the version named, else the
+  pinned one, and under --locked what the lock file holds."
+  [{:keys [config opts] :as ctx}]
+  (fn [name version]
+    (merge {:version (or version (get-in config [:pins name])) :verify? (:verify opts true)} (locked ctx name))))
+
+(defn- sync-options
+  "The install! options of a package under sync: the version given, checked
+  against its entry in `entries`, those of the lock file."
+  [{:keys [opts registry]} entries]
+  (fn [name version]
+    (merge (when-let [entry (get entries name)] (lockfile/expectations (lockfile/hashes entry (get registry name))))
+           {:version version :verify? (:verify opts true)})))
+
+(defn- wanted-breto
+  "[SPEC VERSION] of breto when `command` with `args` installs it, VERSION nil
+  for the latest release, else nil. A group that is not loaded yet and a lock
+  file that does not read count as not naming breto; the command itself
+  reports them."
+  [{:keys [config groups]} command args]
+  (try
+    (if (= "sync" command)
+      (when-let [version (when (:lockfile config) (get-in (lockfile/read-lock (:lockfile config)) [:entries "breto" :version]))]
+        [(str "breto@" version) version])
+      (when-let [spec (first (filter #(= "breto" (first (batch/split-spec %)))
+                                     (if (seq args) (groups/expand groups args) (:packages config))))]
+        [spec (or (second (batch/split-spec spec)) (get-in config [:pins "breto"]))]))
+    (catch clojure.lang.ExceptionInfo _ nil)))
+
+(defn install-breto
+  "Installs breto ahead of everything else `command`, update or sync, installs,
+  so that the rest can be checked by the version the run ends up with. The
+  options are those the command itself would use. Returns the install results,
+  nil when there is nothing to do: under a dry run, when the run does not
+  install breto or no definition of it is loaded, and when :registry-results
+  hold it at the version wanted. A second call therefore only acts when the
+  registries installed in between pin another version.
+
+  cosign comes before breto on a host without one, since it checks breto's
+  signature, but only when the run keeps it: gc and sync would remove it
+  again otherwise."
+  [{:keys [config registry io opts published registry-results] :as ctx} command args]
+  (let [[spec version] (when-not (:dry-run opts) (wanted-breto ctx command args))
+        before (last (filter #(= "breto" (:package %)) registry-results))
+        pkg (get registry "breto")]
+    (when (and spec pkg (not (:unsupported pkg))
+               (or (nil? before) (and version (not (:locked opts)) (not= :failed (:status before)) (not= version (:version before)))))
+      (let [entries (when (= "sync" command) (:entries (lockfile/read-lock (:lockfile config))))
+            cosign? (and (get registry "cosign") (nil? (signature/locate config (which io)))
+                         (not ((done registry-results) "cosign"))
+                         (or (seq published)
+                             (some #{"cosign"} (if entries (keys entries) (map (comp first batch/split-spec) (concat args (:packages config)))))))
+            version-of #(get-in entries [% :version])]
+        (install-results ctx command (cond->> [spec] cosign? (into [(if-let [v (version-of "cosign")] (str "cosign@" v) "cosign")]))
+                         (if entries (sync-options ctx entries) (update-options ctx)))))))
+
+(defn breto-file
+  "The program of the installed `version` of breto, or nil when it is missing."
+  [config registry version]
+  (get (install/bin-targets config (get registry "breto") version) "breto"))
+
+(defn takeover-failed!
+  "The results, one failed result, of a breto that did not take `command` over,
+  with the :failed hook run. `data` holds :version and :program of that breto,
+  its :exit code or start :error, and as :previous the :version and :file of
+  the breto that ran until now."
+  [{:keys [io] :as ctx} command data]
+  (batch/run-batch io ["breto"]
+                   (fn [_] (throw (ex-info (str "breto " (:version data) " did not take over breto " command)
+                                           (assoc data :breto/problem :takeover-failed :package "breto"))))
+                   (hook-listener ctx command)))
 
 (defn- active-revoked
   "The installed packages whose active version is revoked."
@@ -968,11 +1049,6 @@
                        {:package name :version version :status :deactivated :reason reason :activated activated}))
                    (fn [_])))
 
-(defn- done
-  "The packages of `results`, which a command installed before the rest."
-  [results]
-  (set (map :package results)))
-
 (defn update
   "Updates the named packages, else the configured ones and then the projects
   with an environment, and deactivates every active version that is revoked.
@@ -980,8 +1056,7 @@
   :registry-results."
   [{:keys [config opts registry-results] :as ctx} args]
   (let [results (install-results ctx "update" (vec (remove (comp (done registry-results) first batch/split-spec) (targets ctx args)))
-                                 (fn [name version]
-                                   (merge {:version (or version (get-in config [:pins name])) :verify? (:verify opts true)} (locked ctx name))))]
+                                 (update-options ctx))]
     (batch/finish! "update" (-> (vec registry-results) (into results) (into (when (empty? args) (refresh-projects ctx "update")))
                                 (into (retire-revoked ctx))))))
 
@@ -1264,9 +1339,7 @@
       (let [installed (install-results ctx "sync" (vec (for [[name {:keys [version]}] entries
                                                             :when (not ((done registry-results) name))]
                                                         (str name "@" version)))
-                                       (fn [name version]
-                                         (merge (lockfile/expectations (lockfile/hashes (get entries name) (get registry name)))
-                                                {:version version :verify? (:verify opts true)})))
+                                       (sync-options ctx entries))
             removed (batch/run-batch io extra #(uninstall-one ctx % false) (fn [_]))]
         (batch/finish! "sync" (-> (vec registry-results) (into installed) (into removed) (into (refresh-projects ctx "sync"))
                                   (into (retire-revoked ctx))))))))
@@ -1468,12 +1541,13 @@
   built with go, else the download hash and asset, with the cut-off a
   package from PyPI was resolved with."
   [config name version]
-  (let [{:keys [sha256 asset sum modules exclude-newer]} (store/read-meta config name version)]
+  (let [{:keys [sha256 hash-kind asset sum modules exclude-newer]} (store/read-meta config name version)]
     (if sum
       (cond-> {:version version :sum sum}
         modules (assoc :modules modules))
       (cond-> {:version version}
         sha256 (assoc :sha256 sha256)
+        hash-kind (assoc :hash-kind hash-kind)
         asset (assoc :asset asset)
         exclude-newer (assoc :exclude-newer exclude-newer)))))
 
@@ -1482,6 +1556,7 @@
   install there and comparing it with `previous`, the hashes an existing
   entry gives that platform."
   [{:keys [config io]} pkg version previous]
+  (checksum/known-kind! previous (:name pkg) version {:platform (:platform pkg)})
   (let [{:keys [sha256] :as hashes} (install/download-hash! config io pkg version)]
     (when (and (:sha256 previous) (not= (str/lower-case (:sha256 previous)) (str/lower-case sha256)))
       (throw (ex-info (str (:name pkg) " " version " for " (:platform pkg) " differs from the lock file: expected "
