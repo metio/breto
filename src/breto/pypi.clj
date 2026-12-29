@@ -38,6 +38,59 @@
                       (assoc context :breto/problem :uv-failed :command (vec (cons "uv" args)) :output (str/trim (str err out))))))
     out))
 
+(defn extra-name
+  "`name` as package metadata compares extras and projects: in lower case,
+  each run of -, _ and . as one -."
+  [name]
+  (str/lower-case (str/replace name #"[-_.]+" "-")))
+
+(defn extras
+  "The extras the source of `pkg` names, as `extra-name` spells them, each
+  once and sorted, so spelling and order never change a resolution."
+  [pkg]
+  (vec (sort (distinct (map extra-name (get-in pkg [:source :extras]))))))
+
+(defn extras-moved?
+  "Whether the source of `pkg` names other extras than `recorded`, those an
+  installed version was built with, nil for none."
+  [pkg recorded]
+  (not= (extras pkg) (vec recorded)))
+
+(defn requirement
+  "The requirement uv resolves for `version` of `pkg`."
+  [pkg version]
+  (let [extras (extras pkg)]
+    (str (get-in pkg [:source :pypi])
+         (when (seq extras) (str "[" (str/join "," extras) "]"))
+         "==" version)))
+
+(defn- provided-extras
+  "The extras the metadata of `project`, installed in `venv`, declares. Only
+  the headers count: the description follows them after a blank line and can
+  hold any text."
+  [venv project]
+  (->> (fs/glob venv "lib/python*/site-packages/*.dist-info/METADATA" {:hidden true})
+       (filter #(= (extra-name project)
+                   (extra-name (first (str/split (fs/file-name (fs/parent %)) #"-")))))
+       (mapcat #(take-while (complement str/blank?) (str/split-lines (slurp (str %) :encoding "UTF-8"))))
+       (keep #(second (re-matches #"(?i)Provides-Extra:\s*(\S+)\s*" %)))
+       (map extra-name)
+       distinct
+       sort
+       vec))
+
+(defn- check-extras!
+  "Refuses an extra the installed release does not declare: uv only warns
+  about it and installs the project without it."
+  [pkg release venv context]
+  (when-let [named (seq (extras pkg))]
+    (let [provided (provided-extras venv (get-in pkg [:source :pypi]))
+          missing (vec (remove (set provided) named))]
+      (when (seq missing)
+        (throw (ex-info (str (:name pkg) " " (:version release) " has no extra named " (str/join ", " missing))
+                        (assoc context :breto/problem :pypi-extra-missing :version (:version release)
+                               :extras missing :provided provided)))))))
+
 (defn build!
   "Installs the release of `pkg` with `uv`, the path of a uv command, into a
   relocatable virtual environment at `work`/unpacked/venv for Python
@@ -53,11 +106,12 @@
         input (fs/path work "input.txt")
         requirements (fs/path work "requirements.txt")
         unpacked (fs/path work "unpacked")]
-    (spit (str input) (str (get-in pkg [:source :pypi]) "==" (:version release) "\n"))
+    (spit (str input) (str (requirement pkg (:version release)) "\n"))
     (run! io uv work env ["pip" "compile" "--quiet" "--universal" "--generate-hashes" "--no-header" "--no-annotate"
                           "--python-version" python "--exclude-newer" exclude-newer
                           (str input) "--output-file" (str requirements)] context)
     (run! io uv work env ["venv" "--quiet" "--relocatable" "--python" python (str (fs/path unpacked "venv"))] context)
     (run! io uv work env ["pip" "install" "--quiet" "--python" (str (fs/path unpacked "venv"))
                           "--require-hashes" "--no-deps" "--requirement" (str requirements)] context)
+    (check-extras! pkg release (fs/path unpacked "venv") context)
     {:file requirements :unpacked unpacked :exclude-newer exclude-newer}))

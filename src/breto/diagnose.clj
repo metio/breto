@@ -420,14 +420,17 @@
      :advice ["If the file lists the asset under another name, the asset itself may have been renamed; check :asset."
               "If the checksum file covers other assets only, point :checksum at the right one."]}))
 
-(defmethod explain :checksum-mismatch [{:keys [asset expected actual origin kept]} _]
+(defmethod explain :checksum-mismatch [{:keys [asset expected actual origin kept source]} _]
   (cond
     kept
     {:summary (str "The " asset " breto resolved differs from the one the lock file recorded.")
      :facts [(str "Locked   " expected) (str "Got      " actual) (str "Kept     " kept)]
-     :advice [(str "Compare " kept " with the " asset " the lock was made from to see which dependency resolved differently.")
-              "A different npm, uv or node version, or a registry that changed what it serves before the cut-off, produces this."
-              "Do not delete the entry from the lock file to make this go away: this is what it is there to catch."]}
+     :advice (cond-> [(str "Compare " kept " with the " asset " the lock was made from to see which dependency resolved differently.")
+                      "A different npm, uv or node version, or a registry that changed what it serves before the cut-off, produces this."]
+               (seq (:extras source))
+               (conj "A lock made before the definition named its :extras differs too: keep the older :source for that version in :history, and pin a newer version for the extras.")
+               true
+               (conj "Do not delete the entry from the lock file to make this go away: this is what it is there to catch."))}
     (= :lockfile origin)
     {:summary (str "The download of " asset " differs from the one the lock file recorded.")
      :facts [(str "Locked   " expected) (str "Got      " actual)]
@@ -445,6 +448,12 @@
      :advice ["Retry later: an interrupted download or a stale mirror produces this."
               "If it persists, upstream replaced the file after publishing the checksum; report it to the project."
               "Do not bypass this with --no-verify: a mismatch is exactly what verification exists to catch."]}))
+
+(defmethod explain :pypi-extra-missing [{:keys [package version extras provided]} _]
+  {:summary (str package " " version " does not declare the extra " (str/join ", " extras) ".")
+   :facts [(str "Extras it declares: " (if (seq provided) (str/join ", " provided) "none"))]
+   :advice ["Correct the name in :extras of the definition's :source."
+            "If only older releases lack the extra, give them a :source of their own in :history."]})
 
 (defmethod explain :link-in-tree [{:keys [path root]} _]
   {:summary (str "breto writes nothing through the symbolic link " path ".")

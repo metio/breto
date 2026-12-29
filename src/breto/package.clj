@@ -333,6 +333,13 @@
          (not (and (string? (:pypi source)) (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" (:pypi source)))))
     (conj ":source {:pypi NAME} names a project on PyPI")
 
+    (and (contains? source :extras)
+         (not (and (= :pypi (source-kind pkg))
+                   (vector? (:extras source))
+                   (seq (:extras source))
+                   (every? #(and (string? %) (re-matches #"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?" %)) (:extras source)))))
+    (conj ":source :extras lists extras of a :pypi project, such as [\"charset-normalizer\"]")
+
     (and (= :npm (source-kind pkg))
          (not (and (string? (:npm source))
                    (re-matches npm-name (:npm source)))))

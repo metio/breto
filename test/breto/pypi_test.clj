@@ -16,7 +16,8 @@
 (defn- fake-uv
   "A uv command that resolves the input to a requirement naming the cut-off,
   creates a venv as a directory, and installs a script named after the
-  requirement, logging its arguments and environment."
+  requirement and the metadata of a project with two extras, logging its
+  arguments and environment."
   []
   (s/file! "uv" (str "#!/bin/sh\n"
                      "echo \"$* | $UV_NO_CONFIG $UV_PYTHON_PREFERENCE $UV_PYTHON_DOWNLOADS $UV_PYTHON_INSTALL_DIR $UV_PYTHON_INSTALL_BIN\" >> " (path "uv.log") "\n"
@@ -36,7 +37,9 @@
                      "case \"$command\" in\n"
                      "  'pip compile') printf '%s --hash=sha256:%s\\n' \"$(cat \"$last\")\" \"$cutoff\" > \"$out\" ;;\n"
                      "  venv*) mkdir -p \"$last/bin\" ;;\n"
-                     "  'pip install') name=$(sed 's/==.*//' \"$requirement\"); printf '#!/bin/sh\\necho %s\\n' \"$name\" > \"$python/bin/$name\"; chmod +x \"$python/bin/$name\" ;;\n"
+                     "  'pip install') name=$(sed 's/[=[].*//' \"$requirement\"); printf '#!/bin/sh\\necho %s\\n' \"$name\" > \"$python/bin/$name\"; chmod +x \"$python/bin/$name\"\n"
+                     "    info=\"$python/lib/python3.13/site-packages/$name-6.2.0.dist-info\"; mkdir -p \"$info\"\n"
+                     "    printf 'Name: %s\\nProvides-Extra: chardet\\nProvides-Extra: Charset_Normalizer\\n\\nProvides-Extra: body\\n' \"$name\" > \"$info/METADATA\" ;;\n"
                      "esac\n")))
 
 (defn- world []
@@ -104,6 +107,128 @@
             (is (= 1 code))
             (is (str/includes? out "[FAIL] reuse"))
             (is (not (fs/exists? (path "bin3" "reuse"))))))))))
+
+(defn- reuse!
+  "Defines reuse with the `source` keys beside its :pypi name, and `more`
+  keys of the definition."
+  [source & [more]]
+  (s/define! "reuse" (merge {:source (merge {:pypi "reuse"} source)} more)))
+
+(defn- resolutions
+  "How often uv resolved a project."
+  []
+  (count (filter #(str/starts-with? % "pip compile") (log-lines))))
+
+(defn- reuse-meta [] (store/read-meta {:store (path "store")} "reuse" "6.2.0"))
+
+(defn- lock! [cfg io]
+  (binding [*err* (java.io.StringWriter.)] (s/breto! cfg ["lock" (path "shared")] {:io io})))
+
+(deftest extras-reach-uv-in-one-spelling
+  (let [io (world)]
+    (reuse! {:extras ["Charset_Normalizer" "chardet" "charset.-normalizer"]})
+    (let [{:keys [code out]} (s/breto! {} ["install" "uv" "reuse"] {:io io})
+          recorded (reuse-meta)]
+      (is (= 0 code) out)
+      (is (= ["chardet" "charset-normalizer"] (:extras recorded)))
+      (is (= (s/sha256 (s/file! "expected" (str "reuse[chardet,charset-normalizer]==6.2.0 --hash=sha256:" (:exclude-newer recorded) "\n")))
+             (:sha256 recorded))))))
+
+(deftest moved-extras-rebuild-an-installed-version
+  (let [io (world)
+        install! (fn [] (let [{:keys [code out]} (s/breto! {} ["install" "uv" "reuse"] {:io io})]
+                          (is (= 0 code) out)))]
+    (install!)
+    (is (not (contains? (reuse-meta) :extras)))
+    (install!)
+    (is (= 1 (resolutions)))
+    (testing "naming extras rebuilds once"
+      (reuse! {:extras ["chardet" "charset-normalizer"]})
+      (install!)
+      (install!)
+      (is (= 2 (resolutions)))
+      (is (= ["chardet" "charset-normalizer"] (:extras (reuse-meta)))))
+    (testing "another order and spelling are the same extras"
+      (reuse! {:extras ["Charset_Normalizer" "chardet"]})
+      (install!)
+      (is (= 2 (resolutions))))
+    (testing "dropping them rebuilds without"
+      (reuse! {})
+      (install!)
+      (is (= 3 (resolutions)))
+      (is (not (contains? (reuse-meta) :extras))))))
+
+(deftest an-extra-the-release-lacks-is-refused
+  (let [io (world)]
+    (is (= 0 (:code (s/breto! {} ["install" "uv" "reuse"] {:io io}))))
+    (let [before (reuse-meta)]
+      ;; "body" stands only in the description that follows the headers
+      (doseq [extra ["charset-normalizr" "body"]]
+        (reuse! {:extras ["chardet" extra]})
+        (let [{:keys [code out]} (s/breto! {} ["install" "uv" "reuse"] {:io io})]
+          (is (= 1 code))
+          (is (str/includes? out (str "reuse 6.2.0 has no extra named " extra)))
+          (is (str/includes? out "Extras it declares: chardet, charset-normalizer")))
+        (testing "the installed version stays"
+          (is (= before (reuse-meta)))
+          (is (= "#!/bin/sh\necho reuse\n" (slurp (path "bin" "reuse")))))))))
+
+(deftest a-lock-made-without-the-extras-is-kept
+  (let [io (world)
+        cfg {:registries [(path "packages") (path "shared")]}
+        lock-file (path "shared" "breto.lock")]
+    (fs/create-dirs (path "shared"))
+    (spit (path "shared" "@python.edn") (pr-str {:members ["reuse@6.2.0"]}))
+    (is (= 0 (:code (s/breto! cfg ["install" "uv"] {:io io}))))
+    (is (= 0 (:code (lock! cfg io))))
+    (let [locked (slurp lock-file)
+          installed (reuse-meta)]
+      (is (some? installed))
+      (testing "extras named for the locked version are refused"
+        (reuse! {:extras ["chardet"]})
+        (let [{:keys [code out]} (lock! cfg io)]
+          (is (= 1 code))
+          (is (str/includes? out "keep the older :source for that version in :history"))
+          (is (= locked (slurp lock-file)))
+          (is (= installed (reuse-meta)))))
+      (testing "a history entry keeps the locked version without them"
+        (reuse! {:extras ["chardet"]} {:history [{:before "6.3.0" :source {:pypi "reuse"}}]})
+        (let [{:keys [code out]} (lock! cfg io)]
+          (is (= 0 code) out)
+          (is (= locked (slurp lock-file)))
+          (is (= installed (reuse-meta))))))))
+
+(deftest a-lock-made-with-extras-installs-elsewhere
+  (let [io (world)
+        cfg {:registries [(path "packages") (path "shared")]}]
+    (reuse! {:extras ["chardet"]})
+    (fs/create-dirs (path "shared"))
+    (spit (path "shared" "@python.edn") (pr-str {:members ["reuse@6.2.0"]}))
+    (is (= 0 (:code (s/breto! cfg ["install" "uv"] {:io io}))))
+    (is (= 0 (:code (lock! cfg io))))
+    (let [entry (get-in (lockfile/read-lock (path "shared" "breto.lock")) [:entries "reuse@6.2.0"])
+          fresh (assoc cfg :store (path "store2") :bin-dir (path "bin2"))
+          {:keys [code out]} (s/breto! fresh ["install" "uv" "reuse@6.2.0"] {:io io})
+          recorded (store/read-meta {:store (path "store2")} "reuse" "6.2.0")]
+      (is (= 0 code) out)
+      (is (:sha256 entry))
+      (is (= (select-keys entry [:sha256 :exclude-newer]) (select-keys recorded [:sha256 :exclude-newer])))
+      (is (= ["chardet"] (:extras recorded))))))
+
+(deftest extras-are-names-beside-a-pypi-project
+  (is (= {:pypi "reuse" :extras ["Charset_Normalizer" "x"]}
+         (:source (s/normalize {:name "reuse" :source {:pypi "reuse" :extras ["Charset_Normalizer" "x"]}}))))
+  (doseq [source [{:pypi "reuse" :extras []}
+                  {:pypi "reuse" :extras nil}
+                  {:pypi "reuse" :extras "chardet"}
+                  {:pypi "reuse" :extras [:chardet]}
+                  {:pypi "reuse" :extras ["a b"]}
+                  {:pypi "reuse" :extras ["x]"]}
+                  {:pypi "reuse" :extras ["-x"]}
+                  {:npm "prettier" :extras ["chardet"]}]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #":source :extras lists extras of a :pypi project"
+                          (s/normalize {:name "x" :source source}))
+        (pr-str source))))
 
 (deftest pypi-releases-come-from-the-json-api
   (let [io (s/fake-io {} {"https://pypi.org/pypi/reuse/json"
