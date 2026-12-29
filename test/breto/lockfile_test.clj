@@ -200,3 +200,40 @@
     (is (lockfile/write! (str file) {:store (path "store") :packages []}))
     (is (fs/sym-link? file) "the lock file is still a link")
     (is (= ";; header\n{}\n" (slurp (str target))) "the linked file holds the new content")))
+
+(deftest the-kind-of-a-hash-is-kept-with-it
+  (let [cfg {:store (path "store")}
+        text (str "{\"shared\" {:version \"1.0\" :sha256 \"ab\" :hash-kind \"invented\"}\n"
+                  " \"split\" {:version \"1.0\" :platforms {\"darwin-aarch64\" {:sha256 \"cd\" :hash-kind \"invented\" :asset \"split\"}}}}\n")
+        entries (:entries (lockfile/parse text))
+        registry {"split" {:name "split" :source {:github "acme/split"} :platform "darwin-aarch64"}}]
+    (is (= text (lockfile/render {:header "" :entries entries})))
+    (is (= {:expect-sha256 "cd" :hash-kind "invented"}
+           (lockfile/expectations (lockfile/hashes (get entries "split") (get registry "split")))))
+    (doseq [name ["shared" "split"]]
+      (fs/create-dirs (path "store" name "1.0"))
+      (fs/create-sym-link (path "store" name "current") "1.0"))
+    (testing "by a rewrite that keeps the hash"
+      (is (= entries (lockfile/snapshot cfg registry ["shared" "split"] entries))))
+    (testing "and dropped by one that replaces it"
+      (store/write-meta! cfg "shared" "1.0" {:sha256 "ef"})
+      (is (= {"shared" {:version "1.0" :sha256 "ef"}} (lockfile/snapshot cfg registry ["shared"] entries))))
+    (testing "the store's metadata names the kind of its own hash"
+      (store/write-meta! cfg "shared" "1.0" {:sha256 "ef" :hash-kind "other"})
+      (is (= {"shared" {:version "1.0" :sha256 "ef" :hash-kind "other"}} (lockfile/snapshot cfg registry ["shared"] entries))))))
+
+(deftest a-recorded-hash-of-an-unknown-kind-is-checked-against-a-fresh-download
+  (let [{:keys [binary io]} (kind-world)
+        cfg {:packages ["kind"] :lockfile (path "breto.lock")}
+        store {:store (path "store")}
+        locked (fn [hash]
+                 (spit (path "breto.lock")
+                       (pr-str {"kind" {:version "0.33.0" :platforms {(platform/detect) {:sha256 hash}}}}))
+                 (s/breto! cfg ["update" "--locked"] {:io io}))]
+    (s/breto! cfg ["update"] {:io io})
+    (store/write-meta! store "kind" "0.33.0" {:sha256 "made in a newer way" :hash-kind "invented" :asset "kind-linux-amd64"})
+    (let [{:keys [code out]} (locked (s/sha256 binary))]
+      (is (= 0 code) out)
+      (is (str/includes? out "[OK] kind 0.33.0 installed")))
+    (is (= [(s/sha256 binary) nil] ((juxt :sha256 :hash-kind) (store/read-meta store "kind" "0.33.0"))))
+    (is (= 1 (:code (locked (apply str (repeat 64 "0"))))))))

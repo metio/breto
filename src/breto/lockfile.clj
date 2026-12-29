@@ -51,7 +51,7 @@
 (defn- shared? [pkg]
   (or (nil? pkg) (contains? package/neutral-kinds (package/source-kind pkg))))
 
-(def ^:private hash-keys [:sha256 :sum :modules :asset :exclude-newer])
+(def ^:private hash-keys [:sha256 :hash-kind :sum :modules :asset :exclude-newer])
 
 (defn- migrated
   "`entry` with hashes at its top level moved to linux-x86_64 when `pkg`
@@ -81,8 +81,9 @@
 
 (defn expectations
   "The install! options that make an install check the lock file `hashes`."
-  [{:keys [sha256 sum modules exclude-newer]}]
+  [{:keys [sha256 hash-kind sum modules exclude-newer]}]
   (cond-> {}
+    hash-kind (assoc :hash-kind hash-kind)
     sha256 (assoc :expect-sha256 sha256)
     sum (assoc :expect-sum sum)
     modules (assoc :expect-modules modules)
@@ -93,9 +94,10 @@
                            (str (pr-str path) " {:version " (pr-str version) " :sum " (pr-str sum) "}")))
        "}"))
 
-(defn- fields [{:keys [version sha256 sum modules asset exclude-newer]}]
+(defn- fields [{:keys [version sha256 hash-kind sum modules asset exclude-newer]}]
   (str/join " " (remove nil? [(when version (str ":version " (pr-str version)))
                               (when sha256 (str ":sha256 " (pr-str sha256)))
+                              (when hash-kind (str ":hash-kind " (pr-str hash-kind)))
                               (when sum (str ":sum " (pr-str sum)))
                               (when (seq modules) (str ":modules " (modules-text modules)))
                               (when asset (str ":asset " (pr-str asset)))
@@ -122,7 +124,8 @@
   of each with the hash, or module sum, recorded when it was installed,
   placed for the platform `registry` resolves its package for. A package not
   active here keeps its old entry unless that version is revoked, and the
-  hash of a version installed before hashes were recorded stays. Another platform's hashes stay
+  hash of a version installed before hashes were recorded stays. The kind of a
+  hash comes from wherever the hash does. Another platform's hashes stay
   while the version does."
   ([config names old] (snapshot config nil names old))
   ([config registry names old]
@@ -132,12 +135,13 @@
                        previous (get old name)
                        pkg (get registry name)]
                    (if active
-                     (let [{:keys [sha256 sum modules asset exclude-newer]} (store/read-meta config name active)
+                     (let [{:keys [sha256 hash-kind sum modules asset exclude-newer]} (store/read-meta config name active)
                            kept-entry (when (= active (:version previous)) previous)
                            kept (hashes kept-entry pkg)]
                        [name (with-hashes (assoc (or kept-entry {}) :version active) pkg
                                (cond-> {}
                                  (or sha256 (:sha256 kept)) (assoc :sha256 (or sha256 (:sha256 kept)))
+                                 (if sha256 hash-kind (:hash-kind kept)) (assoc :hash-kind (if sha256 hash-kind (:hash-kind kept)))
                                  (or sum (:sum kept)) (assoc :sum (or sum (:sum kept)))
                                  (if sum modules (:modules kept)) (assoc :modules (if sum modules (:modules kept)))
                                  (or asset (:asset kept)) (assoc :asset (or asset (:asset kept)))

@@ -377,13 +377,15 @@
   :upstream or :download when an installed version without a recorded hash
   got upstream's, or, when upstream publishes none, that of a fresh download. Failures carry the stage and release they happened in.
   With `at-least`, a latest release older than that version is passed over
-  for it, with a warning."
-  [config io pkg {:keys [version at-least activate? verify? expect-sha256 expect-sum expect-modules relock-modules? exclude-newer go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
+  for it, with a warning. A lock expectation whose `hash-kind` this breto does
+  not know is refused before any request."
+  [config io pkg {:keys [version at-least activate? verify? expect-sha256 expect-sum expect-modules relock-modules? exclude-newer hash-kind go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
   (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg)}
         _ (when (:unsupported pkg)
             (throw (ex-info (str (:name pkg) " has no release for " (:platform pkg))
                             (assoc context :stage :resolve :breto/problem :unsupported-platform
                                    :platform (:platform pkg) :supported (:supported pkg)))))
+        _ (checksum/known-kind! {:hash-kind hash-kind} (:name pkg) version context)
         release (staged io :resolve context #(resolve-release pkg io version))
         passed-over (when (and (nil? version) at-least (version/older? (:version release) at-least))
                       (:version release))
@@ -412,8 +414,9 @@
                               (assoc context :stage :verify :breto/problem :checksum-mismatch :problems (vec problems) :origin :lockfile)))))
         ;; a lock expectation the metadata cannot answer, as after a crash
         ;; between placing a version and recording it, is checked against a
-        ;; fresh download instead of passing unchecked
-        unconfirmed? (boolean (or (if expect-sum (nil? (:sum recorded)) (and expect-sha256 (nil? (:sha256 recorded))))
+        ;; fresh download instead of passing unchecked; so is one the
+        ;; metadata answers with a hash of a kind only a newer breto knows
+        unconfirmed? (boolean (or (if expect-sum (nil? (:sum recorded)) (and expect-sha256 (or (nil? (:sha256 recorded)) (checksum/unknown-kind? recorded))))
                                   (some (fn [path] (nil? (get-in recorded [:modules path :sum]))) (keys expect-modules))))
         ;; a build linked other module versions, or placed other prebuilt
         ;; addons, than the definition pins now

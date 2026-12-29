@@ -168,10 +168,13 @@ Every failure is explained with what to do; --debug adds each request and stack 
 
 (defn run
   "Runs the command line and returns the process exit code. `overrides` replace
-  parts of the context, which is how tests swap the network and the display."
+  parts of the context, which is how tests swap the network and the display.
+  The context keeps the command line as given under :argv, for the breto that
+  takes an update over."
   ([args] (run args {}))
   ([args overrides]
-   (let [{:keys [args opts]} (parse args)
+   (let [argv args
+         {:keys [args opts]} (parse args)
          [command & more] args]
      (binding [log/*debug* (boolean (:debug opts))]
        (if (= "hook" command)
@@ -180,7 +183,7 @@ Every failure is explained with what to do; --debug adds each request and stack 
            (do
             (refuse-unsupported! command opts)
             (or (when (= "env" command) ((requiring-resolve 'breto.gate/env) opts overrides))
-                ((requiring-resolve 'breto.runner/run-command) command (requiring-resolve f) more opts overrides)))
+                ((requiring-resolve 'breto.runner/run-command) command (requiring-resolve f) more opts (merge {:argv (vec argv)} overrides))))
            (do (println usage) (if (#{nil "help"} command) 0 2))))))))
 
 (defn exit-code

@@ -25,6 +25,7 @@
             [breto.remote :as remote]
             [breto.report :as report]
             [breto.store :as store]
+            [breto.takeover :as takeover]
             [breto.token :as token]
             [briko.terminal :as terminal]))
 
@@ -138,7 +139,8 @@
   registry is read from its active release, and its package comes first in
   :packages. One not installed yet is left out with a warning, except under
   the commands that install it first; until then their :packages holds only
-  what loads. A definition that does not load is left out with a warning,
+  what loads, marked with :unread-packages? in the config when that leaves a
+  group out. A definition that does not load is left out with a warning,
   so the other packages, breto itself among them, can still be installed.
   A project command reads only the definitions `reachable` names. doctor
   runs without a registry when it fails to load, since diagnosing that is
@@ -173,31 +175,42 @@
                      (update :config #(try (configured (expand %) groups)
                                            (catch clojure.lang.ExceptionInfo e
                                              (if (and (seq missing) (needs-registries? command))
-                                               (configured (assoc % :packages (vec names)) groups)
+                                               (assoc (configured (assoc % :packages (vec names)) groups) :unread-packages? true)
                                                (throw e))))))))]
     (case command
       "report" ctx
       "doctor" (try (load ctx) (catch Exception e (assoc ctx :registry nil :load-error (diagnose/diagnose e {}))))
       (load ctx))))
 
+(defn- reloaded
+  "`ctx` loaded again, with `results` added to its :registry-results. Loading
+  starts from the context as first loaded, so what the run learned since is
+  carried over."
+  [ctx results]
+  (merge ((:reload ctx))
+         (select-keys ctx [:running :continued?])
+         {:registry-results (into (vec (:registry-results ctx)) results)}))
+
 (defn- registries-first
   "`ctx` loaded again after the command installed the published registries
   first: under update and sync all of them when no packages are named, else
-  those not installed yet. env and run report on stderr, since their stdout
-  may be shell code, and skip it with --no-install. Their results are
-  under :registry-results. `ctx` is also loaded again when another run
-  installed a registry that was missing when it was loaded, as a run that
-  waited for the store lock finds."
-  [{:keys [config published unloaded opts] :as ctx} command args]
+  those not installed yet. Those :registry-results already hold, which the
+  process this one continues installed, are left out. env and run report on
+  stderr, since their stdout may be shell code, and skip it with
+  --no-install. Their results are added to :registry-results. `ctx` is also
+  loaded again when another run installed a registry that was missing when it
+  was loaded, as a run that waited for the store lock finds."
+  [{:keys [config published unloaded opts registry-results] :as ctx} command args]
   (let [missing (remove #(store/current-version config %) published)
         names (cond (installs-registries command) (if (seq args) missing published)
-                    (and (fetches-registries command) (not (false? (:install opts)))) missing)]
+                    (and (fetches-registries command) (not (false? (:install opts)))) missing)
+        names (remove (set (map :package registry-results)) names)]
     (if (and (seq names) (not (:dry-run opts)))
       (let [results (binding [*out* (if (#{"env" "run" "exec"} command) *err* *out*)]
                       (commands/install-registries ctx command (vec names)))]
-        (assoc ((:reload ctx)) :registry-results results))
+        (reloaded ctx results))
       (if (some #(store/current-version config %) unloaded)
-        ((:reload ctx))
+        (reloaded ctx nil)
         ctx))))
 
 (def ^:private changes-store
@@ -208,15 +221,27 @@
   "Rewrites the lock file, when one is configured, after a command changed the
   store. A dry run changed nothing, and sync follows the lock file, so
   rewriting it from the store would undo the versions sync failed to
-  install. A failure to write it is
+  install. While the groups of a registry that is not installed are unknown,
+  the configured packages are too, and rewriting the file would drop their
+  entries, so it stays as it is. A failure to write it is
   reported but does not fail the command."
   [{:keys [config opts registry] :as ctx} command]
   (when-let [path (when-not (or (:dry-run opts) (= "sync" command)) (:lockfile config))]
-    (try (when (lockfile/write! path config registry)
-           (commands/locked! ctx command path))
+    (try (if (:unread-packages? config)
+           (binding [*out* *err*]
+             (println (str "[WARN] left the lock file " path
+                           " as it is, since the groups of a registry that is not installed are unknown")))
+           (when (lockfile/write! path config registry)
+             (commands/locked! ctx command path)))
          (catch Exception e
            (binding [*out* *err*]
              (println (str "[WARN] could not update the lock file " path ": " (ex-message e))))))))
+
+(defn- announce-wait
+  "Prints that this run waits for the breto run `pid` to release the store."
+  [pid]
+  (binding [*out* *err*]
+    (println (str "waiting for another breto run (process " pid ") to finish with the store"))))
 
 (defn- on-store-wait
   "The wait callback of the store lock: prints that this run waits for the
@@ -226,23 +251,95 @@
     (if (false? (:wait opts))
       (throw (ex-info (str "another breto run (process " pid ") is changing the store")
                       {:breto/problem :store-busy :pid pid}))
-      (binding [*out* *err*]
-        (println (str "waiting for another breto run (process " pid ") to finish with the store"))))))
+      (announce-wait pid))))
+
+(defn- continuing
+  "`ctx` with the results of the process this one continues, when a handover
+  file for `command` waits for it: under :registry-results, so nothing is
+  installed twice and the report covers both processes, and in the hook
+  session. Called once the store lock is held and everything is loaded, so
+  that a breto failing on the configuration, the registries or the lock never
+  counts as having taken the run over."
+  [{:keys [hook-session] :as ctx} command]
+  (if-let [{:keys [results]} (takeover/take! command (System/getenv takeover/variable))]
+    (do (hooks/seed! hook-session results)
+        (assoc ctx :continued? true :registry-results (vec results)))
+    ctx))
+
+(defn- work-left?
+  "Whether `command` with `args` does anything after installing the registries
+  and breto."
+  [command args]
+  (or (= "sync" command)
+      (empty? args)
+      (some #(not= "breto" (first (batch/split-spec %))) args)))
+
+(defn- with-takeover
+  "`ctx` with :takeover, the :version and handover :id of the breto that has to
+  finish the run. When the handover cannot be written, this breto goes on and
+  its result says so."
+  [{:keys [running registry-results] :as ctx} command {:keys [version]}]
+  (let [{:keys [id error]} (takeover/prepare! command registry-results)]
+    (if id
+      (assoc ctx :takeover {:version version :id id})
+      (let [warning (str "breto " running " finishes this run, since " error
+                         "; if a package fails its lock check, run breto " command " again")]
+        (assoc ctx :registry-results
+               (mapv #(cond-> % (= "breto" (:package %)) (update :warnings (fnil conj []) warning))
+                     registry-results))))))
+
+(defn- prepared
+  "`ctx` after installing what comes before the packages of `command`: the
+  published registries, and under update and sync breto, by the definition,
+  pins and revocations those hold. With :takeover set, the rest is left to the
+  breto just installed."
+  [ctx command args]
+  (if-not (installs-registries command)
+    (registries-first ctx command args)
+    (let [ctx (registries-first (continuing ctx command) command args)
+          results (commands/install-breto ctx command args)
+          breto (last (filter #(= "breto" (:package %)) results))
+          ctx (update ctx :registry-results #(into (vec %) results))]
+      (if (and breto (takeover/due? ctx breto) (work-left? command args))
+        (with-takeover ctx command breto)
+        ctx))))
+
+(defn- handed-over
+  "Lets the breto :takeover names finish `command`, with the store lock free.
+  Returns {:exit code} when it took the run over, its report, :finished hook
+  and lock file included. Otherwise nothing further is installed, and the run
+  ends here as a failed one, with its exit code."
+  [{:keys [config registry registry-results running takeover argv hook-session] :as ctx} command]
+  (let [{:keys [version id]} takeover
+        program (commands/breto-file config registry version)
+        {:keys [taken? exit] :as outcome} (takeover/hand-over! program argv id)]
+    (if taken?
+      (do (hooks/forget! hook-session)
+          {:exit exit})
+      (let [previous {:version running :file (commands/breto-file config registry running)}
+            failed (commands/takeover-failed! ctx command (merge (select-keys outcome [:exit :error])
+                                                                 {:command command :version version
+                                                                  :program program :previous previous}))]
+        (store/with-store-lock config announce-wait #(record-lock! ctx command))
+        (batch/finish! command (into (vec registry-results) failed))))))
 
 (defn- locked
   "Runs `f` with `ctx` under the store lock when `command` changes the store,
-  after installing the published registries it needs, and records the lock
-  file afterwards."
+  after installing what comes before its packages, and records the lock file
+  afterwards. When breto was replaced on the way, the new one finishes the
+  run instead, started after the lock is released, since it takes the lock
+  itself. Returns the exit code, as {:exit code} when another process
+  finished the run."
   [ctx command args f]
   (if (changes-store command)
-    (store/with-store-lock (:config ctx)
-      (fn [pid]
-        (binding [*out* *err*]
-          (println (str "waiting for another breto run (process " pid ") to finish with the store"))))
-      #(let [ctx (registries-first ctx command args)
-             code (f ctx)]
-         (record-lock! ctx command)
-         code))
+    (let [{:keys [code handover]} (store/with-store-lock (:config ctx) announce-wait
+                                    #(let [ctx (prepared ctx command args)]
+                                       (if (:takeover ctx)
+                                         {:handover ctx}
+                                         (let [code (f ctx)]
+                                           (record-lock! ctx command)
+                                           {:code code}))))]
+      (if handover (handed-over handover command) code))
     ;; --no-install installs nothing, so it never waits for the lock: the
     ;; hook runs it, and Ctrl-C may not reach a command a prompt hook runs.
     (f (cond (not (fetches-registries command)) ctx
@@ -285,7 +382,12 @@
   context, which is how tests swap the network and the display."
   [command f args opts overrides]
   (recording-aborts command
-   #(let [ctx (merge (context opts) overrides)
+   #(let [{:keys [config] :as ctx} (context opts)
+          ctx (merge ctx
+                     ;; read before anything is installed, see takeover/executable
+                     (when (installs-registries command)
+                       {:running (takeover/running-version config (takeover/executable))})
+                     overrides)
           session (commands/hook-session ctx command)]
       ;; every batch of the command, the registry installs before it
       ;; included, keeps its results in the session; :finished runs once
@@ -298,7 +400,9 @@
           (if (and chosen? (empty? args))
             (do (println "Nothing chosen.") 0)
             (let [code (locked (assoc ctx :chosen? chosen?) command args (fn [ctx] (f ctx args)))]
-              (settle! command)
-              code)))
+              ;; the report belongs to the process that finished the run
+              (if (map? code)
+                (:exit code)
+                (do (settle! command) code)))))
         (finally
           (hooks/finished! session))))))

@@ -193,6 +193,17 @@
           :failed (fire! config :failed (event-vars command :failed result) deps)
           nil)))))
 
+(defn seed!
+  "Adds `handed`, the results of the process this one continues, to those the
+  :finished hook of `session` counts, without running a hook for them."
+  [{:keys [results]} handed]
+  (when results (swap! results into handed)))
+
+(defn forget!
+  "Drops the results of `session`, whose :finished hook another process runs."
+  [{:keys [results]}]
+  (when results (reset! results [])))
+
 (defn finished!
   "Runs the :finished hook of `session` over the results its batches kept,
   when `finished?` holds for them, and forgets them, so a second call for

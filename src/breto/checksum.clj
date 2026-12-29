@@ -7,6 +7,38 @@
             [briko.digest :as bdigest]
             [clojure.string :as str]))
 
+(def hash-kinds
+  "The values of :hash-kind this breto can verify, beside a lock entry without
+  one. Whoever changes how the hash of a download or build is made adds a kind
+  here and
+
+  - keeps the hash under :sha256, because a breto that finds none there skips
+    the check,
+  - keeps verifying entries without a kind the way they are verified today,
+  - records the kind beside the hash in the store's metadata too, from which
+    lock files are rewritten,
+  - never gives the entries of breto, cosign and the published registries a
+    kind: an old breto checks all three before a newer one takes the run over,
+    so it could not update itself otherwise."
+  #{})
+
+(defn unknown-kind?
+  "Whether `hashes`, of a lock entry or the store's metadata, were made in a
+  way this breto does not know."
+  [{:keys [hash-kind]}]
+  (and (some? hash-kind) (not (contains? hash-kinds hash-kind))))
+
+(defn known-kind!
+  "Throws when `hashes`, the lock entry of `version` of the package `name`,
+  are of a kind this breto cannot verify. Comparing them anyway would report a
+  changed download where only breto is too old."
+  [{:keys [hash-kind] :as hashes} name version context]
+  (when (unknown-kind? hashes)
+    (throw (ex-info (str "this breto cannot verify the lock entry of " name (when version (str " " version))
+                         "; run breto update breto")
+                    (assoc context :breto/problem :unknown-hash-kind :package name :version version
+                           :stage :verify :kind hash-kind)))))
+
 (def ^:private algorithm-by-hex-length
   {32 "MD5" 40 "SHA-1" 64 "SHA-256" 128 "SHA-512"})
 

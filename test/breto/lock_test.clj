@@ -10,22 +10,27 @@
             [breto.lockfile :as lockfile]
             [breto.platform :as platform]
             [breto.report :as report]
+            [breto.store :as store]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))
 
 (use-fixtures :each s/with-root)
 
-(defn- world []
-  (let [assets (into {} (for [version ["0.9.0" "1.0.0"]]
+(defn- world
+  "alpha 0.9.0 and 1.0.0, with :requests collecting every URL asked for."
+  []
+  (let [requests (atom [])
+        assets (into {} (for [version ["0.9.0" "1.0.0"]]
                           [version (s/file! (str "alpha-" version) (str "#!/bin/sh\necho alpha " version "\n"))]))]
     (s/define! "alpha" {:source {:github "acme/alpha"} :asset "alpha" :verify false})
     (fs/create-dirs (path "shared"))
-    {:hash #(s/sha256 (get assets %))
+    {:requests requests
+     :hash #(s/sha256 (get assets %))
      :io (s/fake-io (into {} (for [[version file] assets]
                                [(str "https://github.com/acme/alpha/releases/download/v" version "/alpha") file]))
                     {"https://github.com/acme/alpha/releases/latest" "{\"tag_name\":\"v1.0.0\"}"}
-                    (atom []))}))
+                    requests)}))
 
 (defn- here
   "A lock entry holding `hashes` for the platform running the tests."
@@ -169,3 +174,74 @@
                           (apply real f text opts)))]
         (try (breto! io "lock" (path "shared")) (catch Exception _))))
       (is (= before (slurp file))))))
+
+(def ^:private refusal
+  "this breto cannot verify the lock entry of alpha 0.9.0; run breto update breto")
+
+(defn- everywhere
+  "A lock entry holding `hashes` for every platform."
+  [hashes]
+  {:platforms (zipmap platform/known (repeat hashes))})
+
+(deftest a-hash-of-an-unknown-kind-is-refused-before-any-request
+  (doseq [installed? [false true]
+          hashes [{:sha256 (apply str (repeat 64 "0")) :hash-kind "invented"} {:hash-kind "invented"}]
+          [place settings args] [["a registry lock" {} ["install" "alpha@0.9.0"]]
+                                 ["--locked" {:packages ["alpha"]} ["update" "--locked"]]
+                                 ["sync" {:packages ["alpha"]} ["sync"]]
+                                 ["breto lock" {} ["lock" "SHARED"]]
+                                 ["breto lock for another platform" {}
+                                  ["lock" "SHARED" "--platforms" (first (remove #{(platform/detect)} (sort platform/known)))]]]]
+    (testing (str place (when installed? ", installed") ", " (keys hashes))
+      (s/with-root
+        #(let [{:keys [io requests]} (world)
+               machine? (:packages settings)]
+           (group! ["alpha@0.9.0"])
+           (when installed? (breto! io "install" "alpha@0.9.0"))
+           (reset! requests [])
+           (if machine?
+             (spit (path "machine.lock") (pr-str {"alpha" (assoc (everywhere hashes) :version "0.9.0")}))
+             (spit (path "shared" "breto.lock") (pr-str {"alpha@0.9.0" (everywhere hashes)})))
+           (let [{:keys [code out]} (binding [*err* (java.io.StringWriter.)]
+                                      (s/breto! (cond-> (merge (config) settings) machine? (assoc :lockfile (path "machine.lock")))
+                                                (replace {"SHARED" (path "shared")} args) {:io io}))]
+             (is (= 1 code) out)
+             (is (str/includes? out refusal) out)
+             (is (str/includes? out "Run breto update breto"))
+             (is (= [] @requests))))))))
+
+(deftest a-machine-lock-hash-without-a-kind-replaces-a-registry-hash-with-its-kind
+  (let [{:keys [io hash]} (world)]
+    (group! ["alpha@0.9.0"])
+    (spit (path "shared" "breto.lock") (pr-str {"alpha@0.9.0" (everywhere {:sha256 "x" :hash-kind "invented"})}))
+    (spit (path "machine.lock") (pr-str {"alpha" (assoc (everywhere {:sha256 (hash "0.9.0")}) :version "0.9.0")}))
+    (let [{:keys [code out]} (binding [*err* (java.io.StringWriter.)]
+                               (s/breto! (assoc (config) :packages ["alpha"] :lockfile (path "machine.lock")) ["sync"] {:io io}))]
+      (is (= 0 code) out))))
+
+(deftest lock-writes-the-kind-the-store-recorded
+  (let [{:keys [io hash]} (world)]
+    (group! ["alpha@0.9.0"])
+    (breto! io "install" "alpha@0.9.0")
+    (store/write-meta! {:store (path "store")} "alpha" "0.9.0" {:sha256 (hash "0.9.0") :hash-kind "invented" :asset "alpha"})
+    (is (= 0 (:code (breto! io "lock" (path "shared")))))
+    (is (= {"alpha@0.9.0" (here {:sha256 (hash "0.9.0") :hash-kind "invented" :asset "alpha"})}
+           (:entries (lockfile/read-lock (path "shared" "breto.lock")))))))
+
+(deftest an-unknown-kind-under-one-named-platform-refuses-before-any-request
+  (let [{:keys [io requests]} (world)
+        other (first (remove #{(platform/detect)} (sort platform/known)))
+        file (path "shared" "breto.lock")]
+    (group! ["alpha@0.9.0"])
+    (spit file (pr-str {"alpha@0.9.0" {:platforms {other {:sha256 "ab" :hash-kind "invented" :asset "alpha"}}}}))
+    (let [before (slurp file)
+          {:keys [code out]} (breto! io "lock" (path "shared") "--platforms" (str (platform/detect) "," other))]
+      (is (= 1 code) out)
+      (is (str/includes? out refusal) out)
+      (is (= [] @requests))
+      (is (= before (slurp file)))
+      (is (not (fs/exists? (path "store" "alpha")))))
+    (testing "a platform that is not named refuses nothing and keeps its kind"
+      (is (= 0 (:code (breto! io "lock" (path "shared")))))
+      (is (= {:sha256 "ab" :hash-kind "invented" :asset "alpha"}
+             (get-in (lockfile/read-lock file) [:entries "alpha@0.9.0" :platforms other]))))))

@@ -2,7 +2,8 @@
 ;; SPDX-License-Identifier: 0BSD
 
 (ns breto.diagnose-test
-  (:require [breto.diagnose :as diagnose]
+  (:require [breto.checksum :as checksum]
+            [breto.diagnose :as diagnose]
             [breto.report :as report]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
@@ -301,3 +302,20 @@
 (deftest a-link-inside-a-version-is-named
   (let [d (diagnose/diagnose (ex-info "x" {:breto/problem :link-in-tree :path "/store/tool/1.0.0/.breto" :root "/store/tool/1.0.0"}) {})]
     (is (str/includes? (:summary d) "/store/tool/1.0.0/.breto"))))
+
+(deftest a-hash-only-a-newer-breto-verifies-says-to-update-breto
+  (let [e (try (checksum/known-kind! {:sha256 "ab" :hash-kind "invented"} "tool" "1.2" {}) nil
+               (catch clojure.lang.ExceptionInfo e e))
+        {:keys [message summary facts advice]} (diagnose/diagnose e {})]
+    (is (= "this breto cannot verify the lock entry of tool 1.2; run breto update breto" message))
+    (is (str/includes? summary "newer breto"))
+    (is (some #(str/includes? % "invented") facts))
+    (is (some #(str/includes? % "breto update breto") advice)))
+  (is (nil? (checksum/known-kind! {:sha256 "ab"} "tool" "1.2" {}))))
+
+(deftest a-breto-that-did-not-take-over-names-the-way-back
+  (let [explain #(diagnose/diagnose (ex-info "x" (merge {:breto/problem :takeover-failed :version "2" :program "/s/breto/2/breto" :command "update"
+                                                         :previous {:version "1" :file "/s/breto/1/breto"}} %)) {})]
+    (is (some #(str/includes? % "/s/breto/1/breto use breto 1") (:advice (explain {:exit 3}))))
+    (is (= ["Program: /s/breto/2/breto" "Exit code: 3"] (:facts (explain {:exit 3}))))
+    (is (= ["Program: /s/breto/2/breto" "Error: no such file"] (:facts (explain {:error "no such file"}))))))
