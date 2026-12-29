@@ -541,7 +541,7 @@ The draft must pass `breto validate`, or draft fails. `--name` overrides the pac
 | `{:text "https://…" :match "(?m)^version = '([^']+)'"}` | The first group of a regular expression in the body, or the whole match without one, is the latest tag. |
 | `{:text "https://…" :match "milestones/([0-9.]+)" :newest true}` | Every match in the body is a release, and the newest of them is the latest, for listings such as a download directory that are not in version order. |
 | `{:json "https://…" :version [:releases 0 :version]}` | A JSON document holding the latest tag at the `:version` path of keys and indices, such as JetBrains' release API. `:url` is required. |
-| `{:pypi "reuse"}` | The version PyPI reports as latest for the project. breto installs it with uv into a virtual environment of its own; see [Python packages](#python-packages). `:asset` and `:url` are filled in, and `:bins` defaults to the package name in the environment's `bin`. |
+| `{:pypi "reuse"}` | The version PyPI reports as latest for the project. breto installs it with uv into a virtual environment of its own; see [Python packages](#python-packages). `:extras`, a vector of names, installs extras of the project with it. `:asset` and `:url` are filled in, and `:bins` defaults to the package name in the environment's `bin`. |
 | `{:go "golang.org/x/vuln" :package "golang.org/x/vuln/cmd/govulncheck"}` | The version the Go module proxy reports as latest for the module. breto builds `:package`, which defaults to the module itself, with `go install`, and passes the build tags of an optional `:tags` vector; `:modules`, `:main`, `:imports` and `:call` link pinned extra modules into a generated main package instead; see [Go modules](#go-modules). `:asset` and `:url` are filled in. |
 | `{:npm "prettier"}` | The version the npm registry tags as latest for the package, which may be scoped, such as `@biomejs/biome`. breto installs it with npm into a directory of its own; see [npm packages](#npm-packages). `:asset` and `:url` are filled in, and `:bins` defaults to the package name in `node_modules/.bin`. |
 | `{:cargo "ripgrep"}` | The newest version of the crate on crates.io that is neither yanked nor a pre-release, from the crates.io index. breto downloads the crate, checks it against the index, and builds it with cargo; see [Cargo crates](#cargo-crates). `:asset`, `:url` and `:checksum` are filled in, and `:bins` defaults to the package name in `bin`. |
@@ -613,6 +613,17 @@ The resolution depends on a cut-off: uv considers only files published before it
 ```
 
 The files of a resolution are pinned by hash, the build dependencies of a source distribution are not.
+
+`:extras` names optional dependencies the project declares, which are resolved and pinned with the others:
+
+```clojure
+{:source {:pypi "reuse" :extras ["charset-normalizer"]}
+ :history [{:before "6.3.0" :source {:pypi "reuse"}}]}
+```
+
+The order and spelling of the names do not matter: `Charset_Normalizer` is the same extra. An extra the release does not declare fails the install, and the report lists those it declares. The metadata of the version records its extras, and an installed version whose extras changed is built again.
+
+Other extras resolve to another requirements file, so a lock file entry made with different extras no longer matches. `breto lock` refuses such an entry instead of recording a new hash for the same version, which every machine that still has the older definition or lock file would reject. Name the extras for a newer version, keep the old `:source` for the locked one in `:history`, as above, and lock the newer version.
 
 ### npm packages
 

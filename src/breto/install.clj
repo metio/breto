@@ -418,12 +418,13 @@
         ;; metadata answers with a hash of a kind only a newer breto knows
         unconfirmed? (boolean (or (if expect-sum (nil? (:sum recorded)) (and expect-sha256 (or (nil? (:sha256 recorded)) (checksum/unknown-kind? recorded))))
                                   (some (fn [path] (nil? (get-in recorded [:modules path :sum]))) (keys expect-modules))))
-        ;; a build linked other module versions, or placed other prebuilt
-        ;; addons, than the definition pins now
+        ;; a build linked other module versions, placed other prebuilt
+        ;; addons, or resolved other extras, than the definition names now
         rebuilt? (boolean (and recorded
                                (case (package/source-kind pkg)
                                  :go (not= wanted-modules (into (sorted-map) (map (fn [[path {v :version}]] [path v])) (:modules recorded)))
                                  :npm (npm/addons-moved? pkg (:addons recorded))
+                                 :pypi (pypi/extras-moved? pkg (:extras recorded))
                                  false)))
         fresh? (or (not (store/installed? config (:name pkg) version
                                           (concat (vals bin-paths) (share/shipped-files pkg))))
@@ -536,6 +537,7 @@
                                                      sum (assoc :sum sum)
                                                      modules (assoc :modules modules)
                                                      addons (assoc :addons addons)
+                                                     (seq (pypi/extras pkg)) (assoc :extras (pypi/extras pkg))
                                                      exclude-newer (assoc :exclude-newer exclude-newer)
                                                      bootstrap? (assoc :signature-bootstrap true)))))
                          {:sha256 sha256 :signed? signed? :bootstrap? bootstrap? :narrowed narrowed}))
