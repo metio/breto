@@ -35,9 +35,9 @@
   ([builtin dirs] (load-groups builtin dirs nil))
   ([builtin dirs sealed]
    (->> (catalog/entries builtin dirs group-name?)
-         (reduce (fn [acc [label file-name text]]
+         (reduce (fn [acc [label file-name read]]
                    (let [name (str (fs/strip-ext file-name))
-                         group (try (edn-text/read-text text)
+                         group (try (edn-text/read-text (read))
                                     (catch RuntimeException e
                                       (throw (ex-info (str "invalid group " name ": " label " is not valid EDN: " (ex-message e))
                                                       {:breto/problem :invalid-package :package name :files [label]

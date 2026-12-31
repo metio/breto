@@ -55,6 +55,50 @@
       (is (= "future" (:package data)))
       (is (= [(path "packages" "future.edn")] (:files data))))))
 
+(def ^:private broken-files
+  "What can stand in a registry as the file of a package without being a
+  definition breto can check: description -> a function writing it."
+  {"a value of the wrong shape" #(s/define! "odd" {:source {:go {:a 1}} :bins {"odd" "odd"}})
+   "a directory" #(fs/create-dirs (path "packages" "odd.edn"))
+   "a dangling link" #(fs/create-sym-link (path "packages" "odd.edn") (path "nowhere"))
+   "an unreadable file" #(do (s/define! "odd" {:source {:github "acme/odd"} :asset "odd"})
+                             (fs/set-posix-file-permissions (path "packages" "odd.edn") "---------"))})
+
+(deftest a-file-that-fails-in-any-way-leaves-out-only-its-package
+  (doseq [[what break!] broken-files]
+    (fs/delete-tree (path "packages"))
+    (let [io (world)
+          file (path "packages" "odd.edn")]
+      (fs/delete (path "packages" "future.edn"))
+      (break!)
+      ;; a superuser reads a file of mode 000
+      (when-not (and (= "an unreadable file" what) (fs/readable? file))
+        (testing what
+          (doseq [args [["install" "alpha"] ["info" "alpha"] ["search" "does"]]
+                  :let [{:keys [code out err]} (run io {} args)]]
+            (is (= 0 code) (str args out err)))
+          (let [data (try (run io {} ["info" "odd"]) nil
+                          (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+            (is (= :invalid-package (:breto/problem data)))
+            (is (= "odd" (:package data)))
+            (is (= [file] (:files data)))
+            (is (str/includes? (str (first (:problems data))) file)))
+          (let [problems (registry/validate (path "packages"))]
+            (is (= 1 (count problems)) (pr-str problems))
+            (is (str/includes? (first problems) file)))
+          (let [{:keys [code out]} (run io {} ["validate" (path "packages")])]
+            (is (= 1 code))
+            (is (str/includes? out file)))
+          (is (= "odd" (:detail (doctor/broken-check (s/load-registry [(path "packages")]))))))))))
+
+(deftest an-overlay-that-cannot-be-read-breaks-the-package-it-changes
+  (world)
+  (fs/create-dirs (path "overlay" "alpha.edn"))
+  (let [loaded (s/load-registry [(path "packages") (path "overlay")])]
+    (is (nil? (get loaded "alpha")))
+    (is (= [(path "packages" "alpha.edn") (path "overlay" "alpha.edn")]
+           (:files (ex-data (get (registry/broken loaded) "alpha")))))))
+
 (deftest a-later-file-cannot-merge-over-a-broken-definition
   (world)
   (let [overlay (path "overlay")]
