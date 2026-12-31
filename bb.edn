@@ -4,8 +4,8 @@
 {:paths ["src" "shell"]
  ;; babashka resolves git deps through tools.deps on first use and caches the
  ;; classpath; it carries babashka.fs and babashka.process itself.
- :deps {io.github.metio/briko {:git/tag "2026.12.29212535"
-                              :git/sha "e21439bf35c9708d8901dcca705b9bdd50a4358f"}}
+ :deps {io.github.metio/briko {:git/tag "2026.12.31122706"
+                              :git/sha "e43905ba6c4466ab7e4d45fcfb56f45ead288e8b"}}
  :tasks
  {breto {:doc "Runs the breto command line"
          :requires ([breto.main :as main])
