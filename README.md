@@ -126,7 +126,7 @@ Configure `:token-command`, or set `GITHUB_TOKEN` or `GH_TOKEN`, to raise GitHub
 | `breto use PKG --previous` | Rolls back to the newest installed version older than the active one. For a configured package it prints the `:pins` entry that keeps the next `update` from switching back. |
 | `breto update [PKG...]` | Installs and activates the latest, or pinned, version. breto comes before the other packages, and a newer breto finishes the run; see [Updating breto itself](#updating-breto-itself). |
 | `breto outdated [PKG...]` | Packages whose latest release is not the active version, or not the version a group member or `PKG@VERSION` pins. |
-| `breto check [PKG...] [--all]` | Checks each configured package, or every package of the registries with `--all`, against its latest release without downloading it: the asset must exist and a GitHub digest, a checksum file or `:verify false` must cover it. A GitHub asset uploaded before June 2025, when GitHub began recording digests, that nothing else covers is reported as waiting for a newer release; it counts separately and does not fail the check, while `install` and `update` still refuse it. Run it after editing definitions, or before a scheduled update. |
+| `breto check [PKG...] [--all]` | Checks each configured package, or every package of the registries with `--all`, against its latest release without downloading it: the asset must exist and a GitHub digest, a checksum file or `:verify false` must cover it. A GitHub asset uploaded before June 2025, when GitHub began recording digests, that nothing else covers is reported as waiting for a newer release; it counts separately and does not fail the check, while `install` and `update` still refuse it. For a repository that needs a [release manifest](#release-manifests), it downloads the manifest, its signatures and the checksum file. Run it after editing definitions, or before a scheduled update. |
 | `breto test [PKG[@VERSION]...]` | Installs each package like `install` and runs the `:tests` of its definition, commands that must exit 0; see [Tests](#tests). A registry's CI runs it for the definitions a change touches. |
 | `breto gc [PKG...] [--keep N]` | Deletes all but the N most recently installed versions. The active version is always kept. Also removes what killed installs left behind. With `:prune true` and no package named, also uninstalls unconfigured packages. |
 | `breto uninstall PKG...` | Deletes a package with every link into it. |
@@ -142,7 +142,7 @@ Options follow the arguments, as in `breto uninstall helm --force`.
 
 On a terminal, `install`, `update` and `outdated` show a status line with the position in the batch, a tally of the results so far, and the current stage, download progress or remaining wait. Elsewhere, for example under systemd, they log one line per package and per wait instead. `NO_COLOR` turns colors off.
 
-`install` and `update` refuse a download they cannot verify. `--no-verify` skips verification entirely. `gc` and `uninstall` take `--dry-run` to list what they would delete.
+`install` and `update` refuse a download they cannot verify. `--no-verify` skips verification entirely, [release manifests](#release-manifests) included. `gc` and `uninstall` take `--dry-run` to list what they would delete.
 
 Each package directory has a `current` symlink pointing at the active version, and the links in the bin directory resolve through it. Switching versions replaces `current` with an atomic rename, so a command never sees a half-switched package. A version is unpacked into a hidden `.work-*` directory inside the package directory and renamed into place once complete, so an interrupted install never looks installed. Once in place, a version is read-only: every write permission is taken off its files and directories, and a version installed before that is sealed the next time an install finds it present. A program that keeps state in its own installation directory has to be told to write elsewhere; one that tries anyway gets a permission error. Completions a command prints are still written into the version on activation, and `gc`, `uninstall` and `sync` restore the permissions they need to delete a version. Each install holds a lock on its work directory, which the operating system releases when the process dies, however it dies; `gc` deletes the work directories nobody holds, so it can run while another install is in progress. Commands that change the store (`install`, `update`, `use`, `gc`, `uninstall` and `sync`, and `env` while it installs, or records a project it links for the first time) also take a lock on the whole store, so a manual run started while the timer's update is busy waits for it, naming its process, instead of racing it.
 
@@ -754,6 +754,32 @@ Projects that sign their releases with OpenPGP publish a detached signature besi
 
 `:bundle` names the signature file, armored or binary, and `:of` what it signs, as above. The signature must be a version 4 signature over the file by the primary key or a subkey the certificate binds to it as a signing subkey, with SHA-256, SHA-384 or SHA-512, made by an RSA key of at least 2048 bits or an Ed25519 key. A signature made while its key was valid stays valid after the key expires, so an old release remains installable; a key the certificate revokes signs nothing. `breto validate` checks that the key parses, has the fingerprint and binds a key that may sign. A new key from upstream replaces both values in the definition, after checking it against upstream's own announcement.
 
+#### Release manifests
+
+breto can hold a table of repositories whose releases count only once a signed release manifest lists them. **The table of this breto is empty, so no package needs a manifest yet.**
+
+A release manifest is a text file that lists the SHA-256 of the checksum file of each release, in the format of [metio/ci](https://github.com/metio/ci#release-manifest). A channel repository publishes one at a steady cadence, signed with two keys: a composite of ML-DSA-87 and ECDSA P-384, and SLH-DSA-SHA2-256s. Both signatures have to verify with the keys of one pair built into breto. The check stands beside digests, checksum files and `:signature`, and replaces none of them.
+
+The table is part of breto's code and names the channel, the key pairs and, for each repository, the first version that needs a manifest and the name of its checksum file. No definition, configuration key or environment variable changes it, so a forged registry cannot drop the requirement. It applies to every definition whose `:source` is such a repository or whose download URL lies below its releases, published registries included. `:verify false` does not lift it. A definition that follows a rolling release of such a repository is refused.
+
+For a repository in the table:
+
+| Command | Behaviour |
+| --- | --- |
+| `install PKG`, `update` | Take the newest release a manifest lists, and report a newer one as `[WAIT]`. A newer active version stays, unless it is revoked. |
+| `install PKG@VERSION`, pins, groups, `sync`, `--locked` | Refuse a version no manifest lists. Nothing takes its place. |
+| `outdated`, `check` | Judge the newest release a manifest lists. |
+| `lock DIR` | Takes every hash from a release a manifest lists. |
+| `use`, `env`, `run` | Use installed versions without looking at manifests. |
+
+Versions older than the first one in the table need no manifest. breto never chooses one by itself; it installs when it is named.
+
+`--no-verify` skips the manifest for one run, also when choosing the version, and warns. breto records which installed versions a manifest listed, and fetches and checks one without that record again when a command installs it.
+
+A release newer than the newest manifest waits for the next one. A release missing from the manifest that covers its publication counts as never released, and its repository has to publish a new one. When the channel cannot be reached, the packages that need it fail and all others continue. A run reads the channel's list once, and asks GitHub's API once more for each repository with a new or a named version.
+
+When the keys change, `breto update` first installs the newest breto it can still verify, which knows the new keys and finishes the run. The published registries were chosen before that, so the next `breto update` brings them up to date. `breto sync` installs exactly what the lock file names: if only the new keys cover that breto, it is refused, and `breto update breto` once resolves it.
+
 ### Revoked versions
 
 A version listed under `:revoked` is refused on every path that installs or activates it. Use `:skip` for a release that is merely broken, and `:revoked` for one that must never run, such as a release whose binaries an attacker published:
@@ -904,6 +930,8 @@ The `.breto.edn` names the `metio/toolchains` groups that pin babashka and every
 eval "$(breto env)"
 bb test
 ```
+
+The tests read the release-manifest examples of metio/ci at the version `test/deps.edn` pins, which babashka fetches from GitHub on the first run. `dev/breto/manifest_fixture.clj` makes the signed manifest under `test/fixtures/manifest` and says how to run it.
 
 `bb convert SCRIPT-DIR OUT-DIR` turns shell wrappers around the `install-binary-from-github` helper scripts into package definitions. It runs each wrapper with stub helpers that record their arguments, so no download happens.
 

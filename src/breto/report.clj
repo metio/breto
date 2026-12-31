@@ -56,7 +56,15 @@
    :ghcup "verifiable by the hash ghcup's metadata lists"
    :coursier "verifiable by the checksums Maven Central publishes"
    :openpgp "verifiable by the checksums its upstream signs with the pinned OpenPGP key"
+   :manifest "verified by a release manifest"
    :none "installs unverified, as its definition says"})
+
+(defn- pending-line
+  "The line for the release :pending names, which no release manifest lists."
+  [{:keys [package pending]}]
+  (when-let [{:keys [version instant]} pending]
+    (str "[WAIT] " package (when version (str " " version)) " waits for a release manifest; "
+         (if instant (str "the newest one is of " instant) "none is published yet"))))
 
 (defn deactivated-line
   "The line for the revoked active `version` of `package` that breto
@@ -77,8 +85,9 @@
     :deactivated (deactivated-line result)
     :checked (str "[OK] " package " " version " " (verification verified-by)
                   (when signed ", signature bundle present"))
-    :waiting (str "[WAIT] " package " " version " waits for a newer release: its asset was uploaded " uploaded
-                  ", before GitHub recorded digests, and nothing else verifies it, so breto refuses to install it")
+    :waiting (when uploaded
+               (str "[WAIT] " package " " version " waits for a newer release: its asset was uploaded " uploaded
+                    ", before GitHub recorded digests, and nothing else verifies it, so breto refuses to install it"))
     :installed (str "[OK] " package " " version " installed"
                     (cond unverified " without verification"
                           signed " with a verified signature"
@@ -135,7 +144,7 @@
     (str/join "\n" (concat [(failure-block {:package (str "breto " command) :diagnosis error}) ""]
                             [(aborted-line command error)]))
     (let [lines (mapcat (fn [{:keys [package warnings] :as result}]
-                          (remove nil? (cons (line result) (map #(str "[WARN] " package ": " %) warnings))))
+                          (remove nil? (list* (line result) (pending-line result) (map #(str "[WARN] " package ": " %) warnings))))
                         results)
           failures (filter #(= :failed (:status %)) results)]
       (str/join "\n"

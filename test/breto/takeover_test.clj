@@ -12,6 +12,8 @@
             [breto.commands]
             [breto.lockfile :as lockfile]
             [breto.main :as main]
+            [breto.pinned :as pinned]
+            [breto.pins]
             [breto.platform :as platform]
             [breto.report :as report]
             [breto.runner]
@@ -34,11 +36,12 @@
 
 (defn- network
   "The fake network `world` recorded, noting every download and hook as one
-  made by `who`."
+  made by `who`, whose built-in table of pinned repositories is under :pins."
   [who]
-  (let [{:keys [files texts]} (edn/read-string (slurp (path "network.edn")))
+  (let [{:keys [files texts pins]} (edn/read-string (slurp (path "network.edn")))
         io (s/fake-io files texts (atom []))]
     (assoc io
+           :manifests (pinned/session (get pins who breto.pins/table))
            :download! (fn [url dest & more]
                         (append! "downloads" (str who " " (last (str/split url #"/download/"))))
                         (apply (:download! io) url dest more))
@@ -423,3 +426,56 @@
              (last (str/split (str/trim (:out (process/shell {:out :string} program "--version"))) #"[ v]"))))))
   (when (fs/exists? "/proc/self/exe")
     (is (= (str (fs/real-path "/proc/self/exe")) (takeover/executable)))))
+
+(defn- pinned-world!
+  "metio/breto 1.0.0, 2.0.0 and 3.0.0 and metio/tool 1.0.0 behind release
+  manifests whose key pair changed after the first one, which lists breto
+  2.0.0. The old breto pins the first pair, the new one both. breto 1.0.0 is
+  installed."
+  []
+  (doseq [name ["breto" "tool"]]
+    (s/define! name {:source {:github (str "metio/" name)} :tag-prefix "" :asset name :verify false}))
+  (let [release (fn [tag day name program]
+                  (let [sums (str (s/sha256 (s/file! (str name "-" tag) program)) "  " name "\n")]
+                    {:tag tag :published (pinned/at day) :assets {name program "SHA256SUMS" sums}
+                     :sums (s/sha256 (s/file! "sums" sums))}))
+        entry (fn [name {:keys [tag sums]}] {[(str "metio/" name) tag "SHA256SUMS"] sums})
+        one (release "1.0.0" 1 "breto" "#!/bin/sh\necho 1\n")
+        two (release "2.0.0" 2 "breto" (breto-program "2.0.0"))
+        three (release "3.0.0" 5 "breto" (breto-program "3.0.0"))
+        tool (release "1.0.0" 4 "tool" "#!/bin/sh\necho tool\n")
+        rows {"metio/breto" "2.0.0" "metio/tool" "1.0.0"}]
+    (spit (path "network.edn")
+          (pr-str (assoc (pinned/world {"metio/breto" [one two three] "metio/tool" [tool]}
+                                       [(pinned/channel-release 1 (pinned/at 3) (entry "breto" two))
+                                        (pinned/channel-release 2 (pinned/at 6) (merge (entry "breto" three) (entry "tool" tool)) {:signer 2})])
+                         :pins {"old" (pinned/table rows 1) "new" (pinned/table rows 1 2)}))))
+  (s/breto! {} ["install" "breto@1.0.0"] {:io (network "setup")}))
+
+(deftest an-update-after-a-change-of-keys-goes-through-the-last-breto-it-can-trust
+  (pinned-world!)
+  (let [{:keys [code out]} (breto! {:packages ["breto" "tool"]} ["update"])]
+    (is (= 0 code) (str out (new-log))))
+  (is (= ["2.0.0"] (lines "starts")))
+  (is (= "2.0.0" (active "breto")))
+  (is (= "1.0.0" (active "tool")))
+  (is (= ["new 1.0.0/tool"] (filter #(str/ends-with? % "/tool") (downloads))) "only the new breto can verify it")
+  (testing "the next update of the new breto reaches the newest release"
+    (let [{:keys [code out]} (breto! {:packages ["breto"]} ["update" "breto"] {:io (network "new") :running nil})]
+      (is (= 0 code) out)
+      (is (= "3.0.0" (active "breto"))))))
+
+(deftest a-sync-after-a-change-of-keys-is-refused-until-breto-is-updated
+  (pinned-world!)
+  (let [lock (pr-str {"breto" (assoc (everywhere {:sha256 (s/sha256 (path "files" "breto-3.0.0"))}) :version "3.0.0")})]
+    (spit (path "machine.lock") lock)
+    (let [{:keys [code out]} (breto! {} ["sync"])]
+      (is (= 1 code))
+      (is (str/includes? out "Run breto update breto") out)
+      (is (= "1.0.0" (active "breto"))))
+    (is (= 0 (:code (breto! {:lockfile nil} ["update" "breto"]))))
+    (is (= "2.0.0" (active "breto")))
+    (spit (path "machine.lock") lock)
+    (let [{:keys [code out]} (breto! {} ["sync"] {:io (network "new") :running nil})]
+      (is (= 0 code) out)
+      (is (= "3.0.0" (active "breto"))))))

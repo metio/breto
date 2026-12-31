@@ -91,6 +91,19 @@
                (when (and (= 1 (count lines)) (hex? h))
                  (str/lower-case h)))))))
 
+(defn listed-sha256
+  "The SHA-256 the sha256sum listing `text` gives for `asset`, or nil. Only a
+  line naming the asset itself or ./ and the asset counts, and only when every
+  such line gives the same hash: neither a hash without a name nor one of
+  another algorithm says anything about the asset."
+  [text asset]
+  (let [hashes (distinct (for [line (str/split-lines text)
+                               :let [[_ h listed] (re-matches #"([0-9a-fA-F]{64}) [ *](?:\./)?(.+)" line)]
+                               :when (= asset listed)]
+                           (str/lower-case h)))]
+    (when (= 1 (count hashes))
+      (first hashes))))
+
 (defn json-expected
   "The hash at `path` in the document `text`, fetched from `url`, or nil; see
   breto.document for how documents and paths are read."

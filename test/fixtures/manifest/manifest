@@ -1,0 +1,5 @@
+metio-release-manifest 1
+sequence 1
+instant 2026-12-01T00:00:00Z
+previous none
+ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  metio/tik/2026.12.1060000/SHA256SUMS

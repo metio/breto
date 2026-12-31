@@ -25,7 +25,7 @@
 (defn- tagged [pkg tag]
   {:tag tag :version (package/version-of-tag pkg tag)})
 
-(defn- release-of
+(defn release-of
   "The release `tag` names for `pkg`, or nil when it names none. A tag counts
   when it starts with the :tag-prefix of the definition that applies to the
   version after it, so a :history entry keeps the prefix of older releases
@@ -225,6 +225,18 @@
                            (:ghcup source) (or (:platform pkg) (platform/detect)))
     :texlive [(:texlive source)]
     nil))
+
+(defn github-releases
+  "The `page` of `per-page` releases of the GitHub repository `repo`, newest
+  first, as :releases with :tag, :published, :assets, name to size, and
+  :final? false for a draft or prerelease, and :last? when no page follows."
+  [io repo per-page page]
+  (let [found (github/api-json io (str "https://api.github.com/repos/" repo "/releases?per_page=" per-page "&page=" page))]
+    {:last? (< (count found) per-page)
+     :releases (mapv (fn [{:keys [tag_name published_at draft prerelease assets]}]
+                       {:tag tag_name :published published_at :final? (not (or draft prerelease))
+                        :assets (into {} (map (juxt :name :size)) assets)})
+                     found)}))
 
 (defn- text-var
   "The first group of `match` in the document at `url`, or the whole match
