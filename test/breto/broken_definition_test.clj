@@ -6,6 +6,7 @@
   newer breto ships, leaves only its own package out."
   (:require [babashka.fs :as fs]
             [breto.doctor :as doctor]
+            [breto.lockfile :as lockfile]
             [breto.registry :as registry]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
@@ -113,6 +114,21 @@
         (is (= 1 code))
         (is (str/includes? out "The definition of future is invalid."))
         (is (str/includes? out (str "Defined in: " (path "packages" "future.edn"))))))))
+
+(deftest the-lock-file-keeps-the-entry-of-a-package-whose-definition-does-not-load
+  (doseq [[what break!] {"broken" #(s/define! "alpha" newer-form)
+                         "deleted" #(fs/delete (path "packages" "alpha.edn"))}]
+    (testing what
+      (let [io (world)
+            config {:packages ["alpha" "breto"] :lockfile (path "machine.lock")}
+            entry #(get (:entries (lockfile/read-lock (path "machine.lock"))) "alpha")]
+        (is (= 0 (:code (run io config ["install" "alpha"]))))
+        (let [before (entry)]
+          (is (seq (:platforms before)) "alpha differs by platform")
+          (break!)
+          (let [{:keys [code out err]} (run io config ["install" "breto"])]
+            (is (= 0 code) (str out err)))
+          (is (= before (entry))))))))
 
 (deftest doctor-names-the-broken-definitions
   (world)

@@ -126,7 +126,9 @@
   active here keeps its old entry unless that version is revoked, and the
   hash of a version installed before hashes were recorded stays. The kind of a
   hash comes from wherever the hash does. Another platform's hashes stay
-  while the version does."
+  while the version does. A package `registry` does not define keeps its old
+  entry as it is: only the definition tells whether its hashes differ by
+  platform."
   ([config names old] (snapshot config nil names old))
   ([config registry names old]
    (into {}
@@ -134,7 +136,11 @@
                  (let [active (store/current-version config name)
                        previous (get old name)
                        pkg (get registry name)]
-                   (if active
+                   (cond
+                     (and registry (nil? pkg))
+                     (when previous [name previous])
+
+                     active
                      (let [{:keys [sha256 hash-kind sum modules asset exclude-newer]} (store/read-meta config name active)
                            kept-entry (when (= active (:version previous)) previous)
                            kept (hashes kept-entry pkg)]
@@ -146,8 +152,8 @@
                                  (if sum modules (:modules kept)) (assoc :modules (if sum modules (:modules kept)))
                                  (or asset (:asset kept)) (assoc :asset (or asset (:asset kept)))
                                  (or exclude-newer (:exclude-newer kept)) (assoc :exclude-newer (or exclude-newer (:exclude-newer kept)))))])
-                     (when (and previous (not (package/revocation pkg (:version previous))))
-                       [name previous])))))
+                     (and previous (not (package/revocation pkg (:version previous))))
+                     [name previous]))))
          names)))
 
 (defn write-text!
