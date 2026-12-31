@@ -34,13 +34,13 @@
 
 (deftest invalid-groups-name-their-file
   (group! "packages" "empty" {:members []})
-  (let [data (problem #(groups/load-groups [(path "packages")]))]
+  (let [data (ex-data (get (groups/broken (groups/load-groups [(path "packages")])) "@empty"))]
     (is (= :invalid-package (:breto/problem data)))
     (is (= "@empty" (:package data)))
     (is (= [(path "packages" "@empty.edn")] (:files data))))
   (fs/delete (path "packages" "@empty.edn"))
   (spit (path "packages" "@broken.edn") "{:members [")
-  (is (str/includes? (first (:problems (problem #(groups/load-groups [(path "packages")])))) "not valid EDN")))
+  (is (str/includes? (first (:problems (ex-data (get (groups/broken (groups/load-groups [(path "packages")])) "@broken")))) "not valid EDN")))
 
 (deftest expansion-is-recursive-ordered-and-distinct
   (let [groups {"@mail" {:members ["himalaya" "@contacts"]}

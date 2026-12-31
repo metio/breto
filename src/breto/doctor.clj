@@ -7,6 +7,7 @@
   (:require [babashka.fs :as fs]
             [breto.document :as document]
             [breto.github :as github]
+            [breto.groups :as groups]
             [breto.hooks :as hooks]
             [breto.install :as install]
             [breto.package :as package]
@@ -64,14 +65,16 @@
   (or (contains? registry name) (contains? (registry/broken registry) name)))
 
 (defn broken-check
-  "The definitions that do not load, which every command leaves out."
-  [registry]
-  (if-let [broken (seq (registry/broken registry))]
-    (check :fail "Definitions do not load, so their packages are left out" (str/join ", " (keys broken))
-           (str "Each one: " (str/join "; " (map (comp ex-message val) broken)))
-           "A registry can use a form only a newer breto reads; breto update breto installs it."
-           "Otherwise fix the definition; breto info PKG shows the problem.")
-    (check :ok "Every definition loads" nil)))
+  "The definitions and groups that do not load, which every command leaves
+  out."
+  ([registry] (broken-check registry nil))
+  ([registry groups]
+   (if-let [broken (seq (concat (registry/broken registry) (groups/broken groups)))]
+     (check :fail "Definitions do not load, so their packages and groups are left out" (str/join ", " (map key broken))
+            (str "Each one: " (str/join "; " (map (comp ex-message val) broken)))
+            "A registry can use a form only a newer breto reads; breto update breto installs it."
+            "Otherwise fix the definition; breto info PKG shows the problem.")
+     (check :ok "Every definition loads" nil))))
 
 (defn config-check [config-path {:keys [registries packages] :as config} registry]
   (concat
@@ -357,11 +360,11 @@
       :else (check :warn "The store holds packages the configuration does not list" (str/join ", " extra)
                    "breto uninstall PKG removes one; :prune true in the config makes breto gc remove them all."))))
 
-(defn run-checks [config-path config registry io]
+(defn run-checks [config-path config registry groups io]
   (concat (tools-check)
           (dirs-check config)
           (config-check config-path config registry)
-          [(broken-check registry)]
+          [(broken-check registry groups)]
           (store-check config registry)
           (revoked-check config registry)
           [(superseded-check config registry)

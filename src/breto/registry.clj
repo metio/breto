@@ -176,12 +176,13 @@
                           :when (not-any? :supported? results)
                           :when (every? (comp empty? :problems) results)]
                       (str name " has a release on no platform"))
-        groups (try (let [groups (groups/load-groups [dir])]
-                      (doseq [name (keys groups)] (groups/expand groups [name]))
-                      [])
-                    (catch clojure.lang.ExceptionInfo e [(ex-message e)]))
+        groups (groups/load-groups [dir])
+        group-problems (distinct (concat (map ex-message (vals (groups/broken groups)))
+                                         (keep #(try (groups/expand groups [%]) nil
+                                                     (catch Exception e (ex-message e)))
+                                               (sort (keys groups)))))
         defined (into {} (map (juxt :name identity)) packages)
-        revoked (for [[group-name {:keys [members]}] (sort (try (groups/load-groups [dir]) (catch clojure.lang.ExceptionInfo _ {})))
+        revoked (for [[group-name {:keys [members]}] (sort-by key groups)
                       spec members
                       :let [name (groups/package-of spec)
                             version (when (not= name spec) (subs spec (inc (count name))))
@@ -192,7 +193,7 @@
                                          (sort platform/known))]
                       :when reason]
                   (str "the group " group-name " pins " spec ", which is revoked: " reason))]
-    (vec (concat (keep :problem read) located unsupported groups revoked))))
+    (vec (concat (keep :problem read) located unsupported group-problems revoked))))
 
 (defn lookup
   "The definition of `name`. A definition that did not load throws its own

@@ -123,16 +123,30 @@
       (set (map groups/package-of specs)))
     (catch Exception _ nil)))
 
+(def ^:private silent-about-groups
+  "The commands that act on one project and do not warn about the groups that
+  do not load: one the project uses is an error, and the shell hook would
+  repeat the warning about any other on entering every project."
+  (into project-commands ["allow" "deny" "profile"]))
+
+(def ^:private without-packages
+  "The commands that do not read the configured packages, and so run while
+  :packages names a group that does not load."
+  #{"info" "list" "search" "draft" "allow" "deny" "profile"})
+
 (defn- warn-broken!
-  "Names on stderr each definition of `registry` that did not load and is
-  not in the set `warned` yet, and adds it there, so a registry loaded again
-  after the published registries were installed warns about each once."
-  [registry warned]
+  "Names on stderr each definition of `registry` and each group of `groups`
+  that did not load and is not in the set `warned` yet, and adds it there, so
+  a registry loaded again after the published registries were installed warns
+  about each once."
+  [registry groups warned]
   (binding [*out* *err*]
-    (doseq [[name e] (registry/broken registry)
+    (doseq [[what broken] [["definition of " (registry/broken registry)] ["group " (groups/broken groups)]]
+            [name e] broken
             :when (not (contains? @warned name))]
       (swap! warned conj name)
-      (println (str "[WARN] the definition of " name " does not load, so " name " is left out: " (ex-message e)
+      (println (str "[WARN] the " what name " does not load, so " (if (groups/group-name? name) "it" name) " is left out: "
+                    (ex-message e)
                     (when-let [files (seq (:files (ex-data e)))] (str " (" (str/join ", " files) ")"))
                     "; a registry can use a form only a newer breto reads, which breto update breto installs")))))
 
@@ -143,12 +157,14 @@
   :packages. One not installed yet is left out with a warning, except under
   the commands that install it first; until then their :packages holds only
   what loads, marked with :unread-packages? in the config when that leaves a
-  group out. A definition that does not load is left out with a warning,
-  so the other packages, breto itself among them, can still be installed.
+  group out. The commands `without-packages` go on in the same way when
+  :packages does not expand. A definition or group that does not load is left
+  out with a warning, so the other packages, breto itself among them, can
+  still be installed.
   A project command reads only the definitions `reachable` names. doctor
   runs without a registry when it fails to load, since diagnosing that is
-  its job, and report needs none, so a broken group still leaves the last
-  run readable."
+  its job. report and validate need none, so a group :packages names that does
+  not load leaves the last run readable and its file checkable."
   [ctx command]
   (let [entries (get-in ctx [:config :registries])
         remotes (published (:config-path ctx) entries)
@@ -169,7 +185,7 @@
                  (-> ctx
                      (assoc :registry (doto (registry/load-registry builtin dirs (platform/current config)
                                                                     (when (project-commands command) (reachable ctx groups names)))
-                                        (warn-broken! warned))
+                                        (warn-broken! (when-not (silent-about-groups command) groups) warned))
                             :groups groups
                             :locks (registry/load-locks dirs lockfile/read-lock)
                             :published (vec names)
@@ -177,11 +193,13 @@
                             :reload #(load ctx))
                      (update :config #(try (configured (expand %) groups)
                                            (catch clojure.lang.ExceptionInfo e
-                                             (if (and (seq missing) (needs-registries? command))
+                                             (if (or (without-packages command)
+                                                     (and (seq missing) (needs-registries? command)
+                                                          (= :unknown-group (:breto/problem (ex-data e)))))
                                                (assoc (configured (assoc % :packages (vec names)) groups) :unread-packages? true)
                                                (throw e))))))))]
     (case command
-      "report" ctx
+      ("report" "validate") ctx
       "doctor" (try (load ctx) (catch Exception e (assoc ctx :registry nil :load-error (diagnose/diagnose e {}))))
       (load ctx))))
 
