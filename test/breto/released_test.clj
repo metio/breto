@@ -94,6 +94,8 @@
     "another repository" nil {:source {:github "acme/tik"}} "2.1.0"
     "a pinned download of another source" [tik "2.1.0" "SHA256SUMS"]
     {:source {:text "https://example.org/v" :match "(.+)"} :url "https://GitHub.com/Metio/tik/releases/download/{version}/tik"} "2.1.0"
+    "another host serving the same release" [tik "2.1.0" "SHA256SUMS"]
+    {:source {:github "acme/tik"} :url "https://redirect.github.com/metio/tik/releases/download/{version}/tik"} "2.1.0"
     "a percent-encoded path" [tik "2.1.0" "SHA256SUMS"]
     {:source {:text "https://example.org/v" :match "(.+)"} :url "https://github.com/%6detio/t%69k/releases/download/{version}/tik"} "2.1.0"
     "a path through another repository" [tik "2.1.0" "SHA256SUMS"]
@@ -167,14 +169,23 @@
         look (fn [& manifests] (look (pinned/io (pinned/world {tik [a]} manifests) table) "2.1.0"))]
     (is (= 1 (look (plain {}) (again {}))))
     (is (= 1 (look (again {}) (plain {}))) "whatever the order of publication")
-    (is (= :manifest-unlisted (look (plain {:signer 9}) (again {}))) "an invalid one is passed over")))
+    (is (= :manifest-unlisted (look (plain {:signer 9}) (again {}))) "an invalid one is passed over")
+    (is (= :manifest-waiting (look (pinned/channel-release 1 (at 1) {} {:published (at 3)})
+                                   (pinned/channel-release 1 (at 4) (entry a) {:tag "manifest-1.1"})))
+        "a second one is no manifest, even where the first covers nothing")))
 
 (deftest a-manifest-has-to-carry-the-sequence-of-its-tag-and-parse
   (let [a (pinned/release "2.1.0" (at 2) "tik")
         look (fn [more] (look (pinned/io (pinned/world {tik [a]} [(pinned/channel-release 1 (at 3) (entry a) more)]) table) "2.1.0"))]
     (is (= :manifest-unverified (look {:text (pinned/manifest 2 (at 3) (entry a))})))
     (is (= :manifest-unverified (look {:text "nonsense"})))
-    (is (= :manifest-unverified (look {:text (apply str (repeat 1048577 "x"))})))))
+    (testing "one over the size limit is never parsed"
+      (let [text (apply str (repeat 1048577 "x"))
+            io (pinned/io (pinned/world {tik [a]} [(pinned/channel-release 1 (at 3) (entry a) {:text text})]) table)
+            pkg (tik-package)
+            release {:tag "2.1.0" :version "2.1.0"}]
+        (is (= {"manifest-1" "an asset is larger than 1048576 bytes"}
+               (:invalid (problem #(released/listed! io pkg "2.1.0" (released/required io pkg release))))))))))
 
 (deftest one-damaged-manifest-is-passed-over-and-three-end-the-search
   (let [a (pinned/release "2.1.0" (at 2) "tik")
@@ -270,6 +281,11 @@
     (is (= :manifest-waiting (newest (pinned/io (pinned/world {tik [old]} manifests) table))))
     (testing "an active one below it stays, and waits for nothing"
       (is (= {:version "1.9.0" :kept? true} (newest (pinned/io (pinned/world {tik [old]} manifests) table) {:active "1.9.0"}))))))
+
+(deftest a-release-whose-definition-names-another-repository-is-not-chosen
+  (let [a (pinned/release "2.1.0" (at 2) "tik")
+        io (pinned/io (pinned/world {tik [a]} [(pinned/channel-release 1 (at 3) (entry a))]) table)]
+    (is (= :manifest-waiting (newest io nil {:history [{:before "2.2.0" :source {:github "acme/tik"}}]})))))
 
 (deftest an-unlisted-release-is-passed-over
   (let [a (pinned/release "2.1.0" (at 2) "tik")

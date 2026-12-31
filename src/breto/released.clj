@@ -6,8 +6,8 @@
   release manifest of the channel, signed with both keys of a pinned pair,
   has to list its checksum file.
 
-  A release belongs to its covering manifest, the one with the lowest sequence
-  whose instant is at or after the release's publication. Publication times
+  A release belongs to its covering manifest, the valid one with the lowest
+  sequence whose instant is at or after the release's publication. Publication times
   and listings are GitHub's word. A false one can hide a release and never
   admits one, since the entry itself is signed and a repository, tag and
   asset have one digest over all manifests."
@@ -89,11 +89,11 @@
 ;; Rows
 
 (defn- github-path
-  "The decoded path segments of `url` when it is one on github.com, with `.`
-  and `..` resolved, else nil."
+  "The decoded path segments of `url` when it is one on github.com, or on a
+  host that serves the same paths, with `.` and `..` resolved, else nil."
   [url]
   (when-let [uri (try (URI. (str url)) (catch java.net.URISyntaxException _ nil))]
-    (when (#{"github.com" "www.github.com"} (some-> (.getHost uri) str/lower-case))
+    (when (#{"github.com" "www.github.com" "redirect.github.com"} (some-> (.getHost uri) str/lower-case))
       (reduce (fn [path segment]
                 (case segment
                   ("" ".") path
@@ -410,9 +410,9 @@
                         {:breto/problem :checksum-entry-missing :url url :asset asset
                          :entries (checksum/listed-names text)})))))
 
-(defn- eligible
-  "The releases of `pkg` among `releases` of the pinned `repository` that may
-  be chosen without being named, each with its :row."
+(defn- offered
+  "The final releases of `pkg` among `releases` of the pinned `repository` that
+  neither :skip nor :revoked names, each with its :row."
   [s pkg repository releases]
   (let [excluded (package/excluded pkg)]
     (for [{:keys [tag published final?]} releases
@@ -420,21 +420,21 @@
           :let [release (source/release-of pkg tag)]
           :when (and release
                      (not (excluded (:version release)))
-                     (= repository (pinned-source s (package/at pkg (:version release)))))
-          :let [row (row-of s repository tag)]
-          :when (:required? row)]
-      (assoc release :published published :row row))))
+                     (= repository (pinned-source s (package/at pkg (:version release)))))]
+      (assoc release :published published :row (row-of s repository tag)))))
 
 (defn- candidates
-  "The eligible releases of `pkg` down to the first one published at or before
-  `instant`, that of the newest valid manifest."
+  "The releases of `pkg` that may be chosen without being named, read down to
+  the page with one published at or before `instant`, that of the newest valid
+  manifest. One below :since ends the reading too, though it is never chosen:
+  while nothing from :since on is listed, every page would be read otherwise."
   [io s pkg repository instant]
   (loop [page 1 found []]
     (let [{:keys [releases last?]} (releases-page io s repository page)
-          found (into found (eligible s pkg repository releases))]
+          found (into found (offered s pkg repository releases))]
       (if (or last? (nil? instant) (= max-release-pages page)
               (some #(at-or-after? instant (:published %)) found))
-        found
+        (filter (comp :required? :row) found)
         (recur (inc page) found)))))
 
 (defn- chosen

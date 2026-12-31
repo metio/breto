@@ -9,6 +9,7 @@
             [breto.lockfile :as lockfile]
             [breto.pinned :as pinned :refer [at]]
             [breto.platform :as platform]
+            [breto.report :as report]
             [breto.store :as store]
             [breto.support :as s :refer [path]]
             [clojure.string :as str]
@@ -43,6 +44,19 @@
 
 (defn- active [] (store/current-version {:store (path "store")} "tik"))
 (defn- recorded [version] (:manifest (store/read-meta {:store (path "store")} "tik" version)))
+
+(defn- foreign
+  "A platform other than the one running the tests."
+  []
+  (first (remove #{(platform/detect)} (sort platform/known))))
+
+(defn- lock
+  "Runs breto lock over a registry whose group pins tik at `version`."
+  [world version platforms & args]
+  (fs/create-dirs (path "shared"))
+  (spit (path "shared" "@base.edn") (pr-str {:members [(str "tik@" version)]}))
+  (run world (into ["lock" (path "shared") "--platforms" (str/join "," platforms)] args)
+    {:config {:registries [(path "packages") (path "shared")]}}))
 
 (def ^:private wait-line
   (str "[WAIT] tik 2.2.0 waits for a release manifest; the newest one is of " (at 3)))
@@ -133,6 +147,22 @@
     (is (str/includes? out "is not the one its release manifest lists") out)
     (is (nil? (active)))))
 
+(deftest the-asset-has-to-have-the-hash-of-the-listed-checksum-file
+  (let [world (assoc-in (tik-world) [:files "https://github.com/metio/tik/releases/download/2.1.0/tik"]
+                        (s/file! "changed" "#!/bin/sh\necho changed\n"))]
+    ;; without a check of its own, so that only the manifest's stands
+    (define! {:verify false})
+    (testing "install"
+      (let [{:keys [code out]} (run world ["install" "tik@2.1.0"])]
+        (is (= 1 code))
+        (is (str/includes? out "checksum mismatch") out)
+        (is (nil? (active)))))
+    (testing "lock, for a platform breto only hashes the download of"
+      (let [{:keys [code out]} (lock world "2.1.0" [(foreign)])]
+        (is (= 1 code))
+        (is (str/includes? out "checksum mismatch") out)
+        (is (not (fs/exists? (path "shared" "breto.lock"))))))))
+
 (deftest a-listed-checksum-file-has-to-name-the-asset
   (define!)
   (let [a (pinned/release "2.1.0" (at 2) "tik")
@@ -173,6 +203,10 @@
       (is (= 0 code))
       (is (str/includes? out "tik\t1.9.0 -> 2.1.0") out)
       (is (str/includes? out wait-line)))
+    (testing "--no-verify leaves the manifests out"
+      (let [{:keys [out]} (run world ["outdated" "--no-verify"])]
+        (is (str/includes? out "tik\t1.9.0 -> 2.2.0") out)
+        (is (not (str/includes? out "[WAIT]")))))
     (run world ["update"])
     (let [{:keys [out]} (run world ["outdated"])]
       (is (str/includes? out "1 up to date") out)
@@ -218,21 +252,20 @@
 
 (deftest lock-takes-every-hash-from-a-listed-release
   (let [world (tik-world)
-        foreign (first (remove #{(platform/detect)} (sort platform/known)))
-        lock (fn [version & args]
-               (fs/create-dirs (path "shared"))
-               (spit (path "shared" "@base.edn") (pr-str {:members [(str "tik@" version)]}))
-               (run world (into ["lock" (path "shared") "--platforms" (str (platform/detect) "," foreign)] args)
-                 {:config {:registries [(path "packages") (path "shared")]}}))]
-    (let [{:keys [code out]} (lock "2.2.0")]
+        platforms [(platform/detect) (foreign)]]
+    (let [{:keys [code out]} (lock world "2.2.0" platforms)]
       (is (= 1 code))
       (is (= 2 (count (re-seq #"\[FAIL\]" out))) out))
-    (let [{:keys [code out]} (lock "2.1.0")]
+    (let [{:keys [code out]} (lock world "2.1.0" platforms)]
       (is (= 0 code) out)
-      (is (= #{(platform/detect) foreign}
+      (is (= (set platforms)
              (set (keys (get-in (lockfile/read-lock (path "shared" "breto.lock")) [:entries "tik@2.1.0" :platforms]))))))
     (testing "--no-verify leaves the manifests out"
-      (is (= 0 (:code (lock "2.2.0" "--no-verify")))))))
+      (let [{:keys [code]} (lock world "2.2.0" platforms "--no-verify")]
+        (is (= 0 code))
+        (is (= [["--no-verify skipped the release manifest that has to list this release"]
+                ["--no-verify skipped the release manifest that has to list this release"]]
+               (map :warnings (:results (first (filter #(= "lock" (:command %)) (report/load-runs)))))))))))
 
 (deftest the-requests-of-a-run-stay-few
   (let [names (map #(str "p" %) (range 11))
@@ -257,6 +290,22 @@
     (is (= 0 (asked one ["outdated"])))
     (is (= 12 (asked two ["outdated"])) "everything moved")
     (is (= 12 (asked two ["update"])))))
+
+(deftest releases-below-since-do-not-make-a-run-read-every-page
+  (define!)
+  (let [old (for [n (range 1 239)] (pinned/release (str "1." n ".0") (at n) "tik"))
+        new (pinned/release "2.0.0" (at 239 6) "tik")
+        daily (pinned/channel-release 1 (at 239) {})
+        asked (fn [releases manifests expected]
+                (let [requests (atom [])
+                      {:keys [code out]} (run (pinned/world {tik releases} manifests) ["outdated"]
+                                           {:requests requests :config {:pins {"tik" "1.238.0"}}})]
+                  (is (= 0 code) out)
+                  (is (str/includes? out expected) out)
+                  (count (pinned/api-requests @requests))))]
+    (is (= 2 (asked old [daily] "1 up to date")) "no release from :since on")
+    (is (= 2 (asked (concat old [new]) [daily] "[WAIT] tik 2.0.0")) "one that waits")
+    (is (= 2 (asked (concat old [new]) [daily (pinned/channel-release 2 (at 240) (entry tik new))] "1.238.0 -> 2.0.0")) "one that is listed")))
 
 (deftest an-empty-table-asks-for-nothing-more
   (let [world (tik-world)

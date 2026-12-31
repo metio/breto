@@ -68,6 +68,11 @@
            parsed))
     (is (= text (manifest/render parsed)))))
 
+(deftest a-sequence-has-at-most-nine-digits
+  (let [with #(.getBytes (str/replace text "sequence 2" (str "sequence " %)))]
+    (is (= 999999999 (:sequence (manifest/parse (with "999999999")))))
+    (is (= "refuse" (verdict (with "1000000000"))))))
+
 (deftest a-refusal-names-the-line
   (testing "a line that is no entry"
     (let [e (try (manifest/parse (.getBytes (str text "x\n"))) (catch clojure.lang.ExceptionInfo e e))]

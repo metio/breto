@@ -776,7 +776,7 @@ Versions older than the first one in the table need no manifest. breto never cho
 
 `--no-verify` skips the manifest for one run, also when choosing the version, and warns. breto records which installed versions a manifest listed, and fetches and checks one without that record again when a command installs it.
 
-A release newer than the newest manifest waits for the next one. A release missing from the manifest that covers its publication counts as never released, and its repository has to publish a new one. When the channel cannot be reached, the packages that need it fail and all others continue. A run reads the channel's list once, and asks GitHub's API once more for each repository with a new or a named version.
+A release newer than the newest manifest waits for the next one. A release missing from the manifest that covers its publication counts as never released, and its repository has to publish a new one. When the channel cannot be reached, the packages that need it fail and all others continue. A run asks GitHub's API for the channel's list, and usually once more for each repository with a new or a named version. Only a repository with more than 30 releases since the newest manifest, or a channel with more than 100 manifests to look through, takes further requests.
 
 When the keys change, `breto update` first installs the newest breto it can still verify, which knows the new keys and finishes the run. The published registries were chosen before that, so the next `breto update` brings them up to date. `breto sync` installs exactly what the lock file names: if only the new keys cover that breto, it is refused, and `breto update breto` once resolves it.
 
