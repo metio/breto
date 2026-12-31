@@ -6,10 +6,14 @@
   the asset must exist and something must be able to verify it. A GitHub
   asset uploaded before GitHub recorded digests, which nothing else verifies,
   waits for a newer release instead of failing: install still refuses it,
-  and the next release is verified by its digest."
-  (:require [breto.github :as github]
+  and the next release is verified by its digest. A release that needs a
+  release manifest is looked up in the manifests, for which the manifest, its
+  signatures and the checksum file it lists are downloaded."
+  (:require [babashka.fs :as fs]
+            [breto.github :as github]
             [breto.install :as install]
             [breto.package :as package]
+            [breto.released :as released]
             [clojure.string :as str]))
 
 (def digest-era
@@ -35,9 +39,17 @@
                    :tag (:tag release) :version (:version release) :assets (vec (sort names))
                    :repo (package/repo pkg) :source (:source pkg)})))
 
-(defn check-package
-  "The check result for the release `pkg` would install now, or an exception
-  describing why `breto update` would fail on it."
+(defn- manifest!
+  "Whether a release manifest vouches for `artifact`; nil when the release
+  needs none. Throws when the release needs one and it does not."
+  [io pkg release artifact]
+  (when-let [required (released/required io pkg release)]
+    (let [listed (released/listed! io pkg (:version release) required)]
+      (fs/with-temp-dir [dir {:prefix "breto-check-"}]
+        (released/asset-hash! io listed (:asset artifact) (fs/path dir "checksums")))
+      true)))
+
+(defn- check-release
   [io pkg]
   (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg)}
         _ (when (:unsupported pkg)
@@ -50,7 +62,10 @@
         artifact (package/artifact pkg release)
         context (assoc context :version version :tag (:tag release) :asset (:asset artifact)
                        :url (:url artifact) :checksum-url (:checksum-url artifact))
-        checksum-url (:checksum-url artifact)]
+        checksum-url (:checksum-url artifact)
+        manifest? (install/with-stage :verify context #(manifest! io pkg release artifact))
+        ;; a signed checksum file is read beside the one the manifest lists
+        vouched? (and manifest? (not= :checksum (get-in artifact [:signature :of])))]
     (install/with-stage :check context
       (fn []
         (let [listed (atom nil)
@@ -63,6 +78,7 @@
                   (when-not (names (:asset artifact))
                     (missing! pkg release artifact names))
                   (cond
+                    vouched? :manifest
                     (and (github/asset-digest data (:asset artifact))
                          (not= :checksum (get-in artifact [:signature :of]))) :digest
                     (and checksum-url (sibling? checksum-url)
@@ -80,6 +96,7 @@
                                       (assoc context :breto/problem :http-status :status 404
                                              :stage :download :headers {}))))
                     (cond
+                      vouched? :manifest
                       (= :go (package/source-kind pkg)) :sumdb
                       (= :pypi (package/source-kind pkg)) :pypi
                       (= :npm (package/source-kind pkg)) :npm
@@ -98,10 +115,25 @@
                                 (cond-> (assoc context :breto/problem :bundle-missing :bundle-url bundle :bundle file)
                                   @listed (assoc :assets (vec (sort @listed)))))))))
           (cond-> (cond
+            manifest? {:package (:name pkg) :version version :status :checked :verified-by :manifest}
             verified-by {:package (:name pkg) :version version :status :checked :verified-by verified-by}
             (false? (:verify pkg true)) {:package (:name pkg) :version version :status :checked :verified-by :none}
             @waiting {:package (:name pkg) :version version :status :waiting :uploaded @waiting}
             :else (throw (ex-info (str (:name pkg) " " version ": nothing can verify " (:asset artifact))
                                   (cond-> (assoc context :breto/problem :unverifiable)
                                     @listed (assoc :assets (vec (sort @listed)))))))
-            (:signature artifact) (assoc :signed true)))))))
+            (:signature artifact) (assoc :signed true)
+            (:pending release) (assoc :pending (:pending release))))))))
+
+(defn check-package
+  "The check result for the release `pkg` would install now, or an exception
+  describing why `breto update` would fail on it. A package none of whose
+  releases a manifest lists yet is :waiting."
+  [io pkg]
+  (try
+    (check-release io pkg)
+    (catch clojure.lang.ExceptionInfo e
+      (let [{:breto/keys [problem] :keys [version newest]} (ex-data e)]
+        (if (= :manifest-waiting problem)
+          {:package (:name pkg) :version version :status :waiting :pending {:version version :instant newest}}
+          (throw e))))))

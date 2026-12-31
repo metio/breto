@@ -31,6 +31,7 @@
             [breto.projects :as projects]
             [breto.groups :as groups]
             [breto.registry :as registry]
+            [breto.released :as released]
             [breto.report :as report]
             [breto.run :as run]
             [breto.sealed :as sealed]
@@ -129,12 +130,13 @@
                  (batch/counting-down progress sleep-second!)
                  f)))
 
-(defn- installed-result [name {:keys [version installed? verified? signed? bootstrap? hash-recorded? warnings]}]
+(defn- installed-result [name {:keys [version installed? verified? signed? bootstrap? hash-recorded? pending warnings]}]
   (cond-> {:package name :version version :status (if installed? :installed :current)}
     (and installed? (not verified?)) (assoc :unverified true)
     signed? (assoc :signed true)
     bootstrap? (assoc :signature-bootstrap true)
     hash-recorded? (assoc :hash-recorded hash-recorded?)
+    pending (assoc :pending pending)
     (seq warnings) (assoc :warnings warnings)))
 
 (def builders
@@ -1057,8 +1059,9 @@
 
 (defn outdated
   "The packages whose latest release differs from the active version, or from
-  the version a group or argument pins."
-  [{:keys [config registry io] :as ctx} args]
+  the version a group or argument pins. Of a repository breto.pins names, the
+  latest release is the newest a release manifest lists."
+  [{:keys [config registry io opts] :as ctx} args]
   (let [progress (tracker ctx "outdated")]
     (batch/finish! "outdated"
                    (batch/run-batch io (targets ctx args)
@@ -1067,10 +1070,15 @@
                                        (progress {:type :stage :stage :resolve})
                                        (let [[name pinned] (batch/split-spec spec)
                                              active (or pinned (get-in config [:pins name]) (store/current-version config name))
-                                             latest (:version (install/with-stage :resolve {:package name}
-                                                                #(source/newest (registry/lookup registry name) io)))]
-                                         {:package name :version latest :from active
-                                          :status (if (= latest active) :current :outdated)})))
+                                             pkg (registry/lookup registry name)
+                                             {latest :version pending :pending}
+                                             (install/with-stage :resolve {:package name}
+                                               #(if (:verify opts true)
+                                                  (released/newest pkg io (install/activity config name active))
+                                                  (source/newest pkg io)))]
+                                         (cond-> {:package name :version latest :from active
+                                                  :status (if (= latest active) :current :outdated)}
+                                           pending (assoc :pending pending)))))
                                     progress))))
 
 (defn- named-platforms
@@ -1090,8 +1098,10 @@
 (defn check
   "Checks the configured packages, those named, or with --all every package of
   the registries, against their latest release without downloading it, on
-  the platforms --platforms names. A package checked for a platform it has
-  no release for fails when it is named, and is passed over otherwise."
+  the platforms --platforms names. For a repository breto.pins names, it
+  downloads the release manifest, its signatures and the checksum file. A
+  package checked for a platform it has no release for fails when it is
+  named, and is passed over otherwise."
   [{:keys [registry opts io] :as ctx} args]
   (let [progress (tracker ctx "check")
         platforms (named-platforms ctx)
@@ -1550,15 +1560,17 @@
   "The lock result for `spec` on `platform`, hashing the download breto would
   install there and comparing it with `previous`, the hashes an existing
   entry gives that platform."
-  [{:keys [config io]} pkg version previous]
+  [{:keys [config io opts]} pkg version previous]
   (checksum/known-kind! previous (:name pkg) version {:platform (:platform pkg)})
-  (let [{:keys [sha256] :as hashes} (install/download-hash! config io pkg version)]
+  (let [{:keys [sha256 warnings] :as found} (install/download-hash! config io pkg version {:manifest? (:verify opts true)})
+        hashes (dissoc found :warnings)]
     (when (and (:sha256 previous) (not= (str/lower-case (:sha256 previous)) (str/lower-case sha256)))
       (throw (ex-info (str (:name pkg) " " version " for " (:platform pkg) " differs from the lock file: expected "
                            (:sha256 previous) ", got " sha256)
                       {:breto/problem :checksum-mismatch :package (:name pkg) :version version :stage :verify
                        :asset (:asset hashes) :expected (:sha256 previous) :actual sha256 :origin :lockfile})))
-    {:package (:name pkg) :version version :status :current :platform (:platform pkg) :hashes hashes}))
+    (cond-> {:package (:name pkg) :version version :status :current :platform (:platform pkg) :hashes hashes}
+      warnings (assoc :warnings warnings))))
 
 (defn lock
   "Writes breto.lock in the registry directory `dir`: the hash of every

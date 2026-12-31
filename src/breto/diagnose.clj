@@ -237,6 +237,12 @@
        :advice ["Nothing to change locally. The next scheduled run retries."
                 "If it persists for days, check the project's status page or issue tracker."]}
 
+      (and (:channel data) (= 404 status))
+      {:summary (str "The release manifests of " (:channel data) " could not be read, so breto cannot tell which releases count.")
+       :facts [(str "GET " url " returned 404")]
+       :advice ["Run the command again later; packages that need no release manifest are not affected."
+                (str "If it persists, report it to " (:channel data) ".")]}
+
       (and (= :resolve stage) repo (#{404 406} status))
       (let [info (repo-lookup probes repo)]
         (cond
@@ -566,6 +572,62 @@
    :facts [(str "Reason: " reason)]
    :advice [(str "Choose another version of " package "; breto install " package " installs the newest one that is not revoked.")
             (str "Remove " package "@" version " from :pins in the config, from the group or project that pins it, and from the lock file.")]})
+
+(def ^:private manifest-waits
+  "What a release manifest is to somebody who meets one for the first time."
+  "breto installs a release of this repository only once a release manifest, signed with both release keys, lists it.")
+
+(defmethod explain :manifest-waiting [{:keys [package version repository channel newest]} _]
+  {:summary (if version
+              (str package " " version " is newer than the newest release manifest, so it counts as not yet released.")
+              (str "No release of " package " counts as released yet."))
+   :facts (cond-> [manifest-waits
+                   (if newest
+                     (str "The newest manifest of " channel " covers releases up to " newest ".")
+                     (str channel " has published no manifest this breto can verify."))]
+            repository (conj (str "Repository: " repository)))
+   :advice ["Try again later; the release installs once the next manifest lists it."]})
+
+(defmethod explain :manifest-unlisted [{:keys [package version tag repository checksums channel sequence instant]} _]
+  {:summary (str "The release manifest that covers " package " " version " does not list it, so it counts as never released.")
+   :facts [manifest-waits
+           (str "Manifest " sequence " of " channel ", of " instant ", has no entry " repository "/" tag "/" checksums ".")]
+   :advice [(str "Install another version; breto install " package " chooses the newest one a manifest lists.")
+            (str "Later manifests do not list it either: " repository " has to publish a new release.")]})
+
+(defmethod explain :manifest-unverified [{:keys [package version channel invalid opened]} _]
+  {:summary (str "breto cannot verify a release manifest that covers " package (when version (str " " version)) ".")
+   :facts (cond-> [manifest-waits]
+            opened (conj (str "breto opened " opened " manifests of " channel " and stopped."))
+            (seq invalid) (into (map (fn [[tag reason]] (str tag ": " reason))) (take 5 invalid)))
+   :advice ["Run breto update breto: the manifests may be signed with keys only a newer breto knows."
+            (str "If the newest breto refuses them too, they are damaged or forged; report it to " channel ".")]})
+
+(defmethod explain :manifest-digest [{:keys [url sequence expected actual]} _]
+  {:summary "The checksum file of the release is not the one its release manifest lists."
+   :facts [(str "File: " url) (str "Manifest " sequence " lists: " expected) (str "Downloaded: " actual)]
+   :advice ["The release was changed after it was published. Do not bypass this with --no-verify."
+            "Report it to the repository, and install another version until it is explained."]})
+
+(defmethod explain :manifest-source [{:keys [package repository reason]} _]
+  {:summary (str "The definition of " package " does not say which release of " repository " it installs, so no release manifest can vouch for it.")
+   :facts [manifest-waits (str "In the definition: " reason ".")]
+   :advice [(str "Give it :source {:github " (pr-str repository) "} without a :tag, or a :url below https://github.com/" repository "/releases/download/TAG/.")]})
+
+(defmethod explain :manifest-pins [{:keys [problems]} _]
+  {:summary "The table of pinned repositories built into this breto is faulty, so it installs nothing from them."
+   :facts (vec problems)
+   :advice ["This is a bug in breto; install another version of it and report it to metio/breto."]})
+
+(defmethod explain :manifest-format [{:keys [line reason]} _]
+  {:summary "The file is no release manifest breto accepts."
+   :facts [(str (when line (str "Line " line " ")) reason ".")]
+   :advice ["A manifest has to be the exact bytes metio/ci renders; report it to the repository that published it."]})
+
+(defmethod explain :manifest-unchecked [{:keys [package version]} _]
+  {:summary (str "breto was about to install " package " " version " without looking it up in the release manifests, and stopped.")
+   :facts [manifest-waits]
+   :advice ["This is a bug in breto; report it to metio/breto with the command you ran."]})
 
 (defmethod explain :token-command [{:keys [command exit stderr error empty timed-out]} _]
   {:summary "The :token-command that provides the GitHub token failed, so no GitHub API request was made."

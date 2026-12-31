@@ -1,0 +1,7 @@
+;; SPDX-FileCopyrightText: The breto Authors
+;; SPDX-License-Identifier: 0BSD
+;; What only the tests read. bb.edn cannot hold it, since its dependencies go
+;; into the jar. metio/ci has no deps.edn of its own, so :deps/manifest is named.
+{:deps {io.github.metio/ci {:git/tag "2026.12.31133503"
+                            :git/sha "565374227e048644b1c83074c7ea61aa69b8185a"
+                            :deps/manifest :deps}}}

@@ -22,6 +22,7 @@
             [breto.progress :as progress]
             [breto.project :as project]
             [breto.registry :as registry]
+            [breto.released :as released]
             [breto.remote :as remote]
             [breto.report :as report]
             [breto.store :as store]
@@ -31,10 +32,12 @@
 
 (defn network
   "The network operations for `config`: HTTP, the GitHub token from the
-  environment or :token-command, and the waits upstream hosts announced."
+  environment or :token-command, the waits upstream hosts announced, and what
+  the run learns of the release manifests."
   [config]
   (assoc http/io
          :github-token (token/provider (:token-command config))
+         :manifests (released/session)
          :run proc/run-command
          :run-hook proc/run-bounded
          :pick proc/pick

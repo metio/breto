@@ -15,6 +15,7 @@
             [breto.openpgp :as openpgp]
             [breto.platform :as platform]
             [breto.pypi :as pypi]
+            [breto.released :as released]
             [breto.report :as report]
             [breto.sealed :as sealed]
             [breto.log :as log]
@@ -41,14 +42,29 @@
   "The tag and version to install: the requested `version`, or the newest one
   neither `:skip` nor `:revoked` names. Every install and every lock file
   hash resolves its release here, so a revoked version fails before anything
-  of it is downloaded."
-  [pkg io version]
-  (package/revoked! pkg version)
-  (let [release (if version
-                  {:tag (package/tag-of-version (package/at pkg version) version) :version version}
-                  (source/newest pkg io))]
-    (package/revoked! pkg (:version release))
-    (source/fetch-vars (package/at pkg (:version release)) io release)))
+  of it is downloaded. Of a repository breto.pins names, the newest one is the
+  newest a release manifest lists, given the :active version and whether it
+  was :recorded? as listed, see breto.released/newest; `:manifest? false`
+  leaves the manifests out."
+  ([pkg io version] (resolve-release pkg io version nil))
+  ([pkg io version {:keys [manifest?] :or {manifest? true} :as opts}]
+   (package/revoked! pkg version)
+   (let [release (cond
+                   version {:tag (package/tag-of-version (package/at pkg version) version) :version version}
+                   manifest? (released/newest pkg io opts)
+                   :else (source/newest pkg io))]
+     (package/revoked! pkg (:version release))
+     (if (:fetched release)
+       release
+       (source/fetch-vars (package/at pkg (:version release)) io release)))))
+
+(defn activity
+  "What `resolve-release` needs to know of the active `version` of the package
+  `name`, nil when there is none: the version, and whether a release manifest
+  listed it when it was installed."
+  [config name version]
+  {:active version
+   :recorded? (boolean (when version (:manifest (store/read-meta config name version))))})
 
 (defn github-asset?
   "Whether `artifact` is an asset of a GitHub release of `pkg`, so the
@@ -179,59 +195,82 @@
 
 (defn- fetch!
   "Downloads and verifies the artifact into `work`, returning the file and
-  whether a signature was verified."
-  [config pkg io release artifact work verify? context]
+  whether a signature was verified. `listed` is what breto.released/listed!
+  returned for the release; its hash holds whatever the definition says of
+  :verify. A release that needs a manifest and comes without `listed` is
+  refused unless `manifest?` is false, so no caller can leave the lookup out."
+  [config pkg io release artifact work {:keys [verify? manifest? listed]} context]
+  (when (and manifest? (not listed) (released/required io pkg release))
+    (throw (ex-info (str (:name pkg) " " (:version release) " was not looked up in the release manifests")
+                    (assoc context :stage :verify :breto/problem :manifest-unchecked))))
   (let [file (fs/path work (:asset artifact))
         sig (:signature artifact)
         outcome (volatile! nil)]
     (staged io :download context #((:download! io) (:url artifact) file))
+    (when listed
+      (staged io :verify context
+        #(checksum/verify! file (:asset artifact)
+                           (released/asset-hash! io listed (:asset artifact) (fs/path work ".manifest-checksums")))))
     (when verify?
       (let [checksums (when (= :checksum (:of sig)) (signed-checksum! io artifact work context))
             signature (when (and sig (not (map? (:of sig))))
                         (verify-signature! config io pkg artifact (or checksums file) work
                                            (assoc context :signed-what (if checksums :checksum :asset))))]
         (vreset! outcome signature)
-        (staged io :verify context
-          #(if-let [want (if checksums
-                           (listed-hash artifact (slurp (str checksums)) true)
-                           (expected-hash pkg io release artifact))]
-             (checksum/verify! file (:asset artifact) want)
-             (throw (ex-info (str (:name pkg) ": nothing to verify " (:asset artifact)
-                                  " against; GitHub has no digest for it and the package names no :checksum."
-                                  " Mark the release {:verify false} in :history, or use --no-verify once.")
-                             {:breto/problem :no-checksum :package (:name pkg) :asset (:asset artifact)}))))))
+        (when (or checksums (not listed))
+          (staged io :verify context
+            #(if-let [want (if checksums
+                             (listed-hash artifact (slurp (str checksums)) true)
+                             (expected-hash pkg io release artifact))]
+               (checksum/verify! file (:asset artifact) want)
+               (throw (ex-info (str (:name pkg) ": nothing to verify " (:asset artifact)
+                                    " against; GitHub has no digest for it and the package names no :checksum."
+                                    " Mark the release {:verify false} in :history, or use --no-verify once.")
+                               {:breto/problem :no-checksum :package (:name pkg) :asset (:asset artifact)})))))))
     {:file file :signed? (= :checked @outcome) :bootstrap? (= :bootstrap @outcome)}))
+
+(defn- listed!
+  "What a release manifest lists for `release` of `pkg`, or nil when it needs
+  none. Throws when it needs one and is not listed."
+  [io pkg release context]
+  (when-let [required (with-stage :verify context #(released/required io pkg release))]
+    (staged io :verify context #(released/listed! io pkg (:version release) required))))
 
 (defn download-hash!
   "Downloads and verifies the release `version` of `pkg` without placing it,
   returning {:sha256 :asset}. This is how a lock file pins the download of a
   platform other than the one breto runs on. A signature over a file inside
   the archive is checked when that platform installs it, since this one
-  does not unpack it."
-  [config io pkg version]
-  (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg) :platform (:platform pkg)}
-        _ (when (:unsupported pkg)
-            (throw (ex-info (str (:name pkg) " has no release for " (:platform pkg))
-                            (assoc context :stage :resolve :breto/problem :unsupported-platform
-                                   :supported (:supported pkg)))))
-        release (staged io :resolve context #(resolve-release pkg io version))
-        pkg (package/at pkg (:version release))
-        artifact (package/artifact pkg release)
-        context (assoc context :version (:version release) :tag (:tag release) :asset (:asset artifact)
-                       :url (:url artifact) :checksum-url (:checksum-url artifact))
-        package-dir (store/package-dir config (:name pkg))
-        _ (fs/create-dirs package-dir)
-        work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
-        lock (store/hold! work)]
-    (try
-      (let [{:keys [file]} (if (= :texlive (package/source-kind pkg))
-                             (staged io :verify context
-                               #(texlive/manifest! io pkg work (:verify pkg true) (now-seconds io) context))
-                             (fetch! config pkg io release artifact work (:verify pkg true) context))]
-        {:sha256 (checksum/digest "SHA-256" file) :asset (:asset artifact)})
-      (finally
-        (sealed/delete-tree! work)
-        (.close lock)))))
+  does not unpack it. `:manifest? false` skips the release manifest a pinned
+  repository needs, and :warnings then says so."
+  ([config io pkg version] (download-hash! config io pkg version nil))
+  ([config io pkg version {:keys [manifest?] :or {manifest? true}}]
+   (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg) :platform (:platform pkg)}
+         _ (when (:unsupported pkg)
+             (throw (ex-info (str (:name pkg) " has no release for " (:platform pkg))
+                             (assoc context :stage :resolve :breto/problem :unsupported-platform
+                                    :supported (:supported pkg)))))
+         release (staged io :resolve context #(resolve-release pkg io version {:manifest? manifest?}))
+         pkg (package/at pkg (:version release))
+         artifact (package/artifact pkg release)
+         context (assoc context :version (:version release) :tag (:tag release) :asset (:asset artifact)
+                        :url (:url artifact) :checksum-url (:checksum-url artifact))
+         listed (when manifest? (listed! io pkg release context))
+         package-dir (store/package-dir config (:name pkg))
+         _ (fs/create-dirs package-dir)
+         work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
+         lock (store/hold! work)]
+     (try
+       (let [{:keys [file]} (if (= :texlive (package/source-kind pkg))
+                              (staged io :verify context
+                                #(texlive/manifest! io pkg work (:verify pkg true) (now-seconds io) context))
+                              (fetch! config pkg io release artifact work
+                                      {:verify? (:verify pkg true) :manifest? manifest? :listed listed} context))]
+         (cond-> {:sha256 (checksum/digest "SHA-256" file) :asset (:asset artifact)}
+           (and (not manifest?) (released/skipped? io pkg release)) (assoc :warnings [released/skipped-warning])))
+       (finally
+         (sealed/delete-tree! work)
+         (.close lock))))))
 
 (defn- record-upstream-hash!
   "Records the hash upstream publishes for an installed version that has none
@@ -253,14 +292,14 @@
   that has no hash yet and whose upstream publishes none, so the lock file
   pins the bytes this machine trusts. Returns it, or nil when the download
   fails, so a later run tries again."
-  [config pkg io release artifact context]
+  [config pkg io release artifact manifest? context]
   (let [meta (store/read-meta config (:name pkg) (:version release))
         package-dir (store/package-dir config (:name pkg))]
     (when-not (:sha256 meta)
       (let [work (fs/create-temp-dir {:dir package-dir :prefix store/work-prefix})
             lock (store/hold! work)]
         (try
-          (let [{:keys [file]} (fetch! config pkg io release artifact work false context)
+          (let [{:keys [file]} (fetch! config pkg io release artifact work {:manifest? manifest?} context)
                 sha256 (checksum/digest "SHA-256" file)]
             (store/write-meta! config (:name pkg) (:version release)
                                (merge meta {:sha256 sha256 :asset (:asset artifact) :sha256-source :download}))
@@ -378,7 +417,12 @@
   got upstream's, or, when upstream publishes none, that of a fresh download. Failures carry the stage and release they happened in.
   With `at-least`, a latest release older than that version is passed over
   for it, with a warning. A lock expectation whose `hash-kind` this breto does
-  not know is refused before any request."
+  not know is refused before any request. A release that needs a release
+  manifest is refused unless one lists it, whatever the definition says of
+  :verify; only `verify?` false skips that, with a warning. An installed
+  version no manifest is recorded for is then fetched anew, unless it is the
+  active one and stays for want of a newer listed one. :pending names a newer
+  release that waits for its manifest, see breto.released/newest."
   [config io pkg {:keys [version at-least activate? verify? expect-sha256 expect-sum expect-modules relock-modules? exclude-newer hash-kind go uv npm cargo ghcup coursier perl] :or {activate? true verify? true}}]
   (let [context {:package (:name pkg) :repo (package/repo pkg) :source (:source pkg)}
         _ (when (:unsupported pkg)
@@ -386,7 +430,11 @@
                             (assoc context :stage :resolve :breto/problem :unsupported-platform
                                    :platform (:platform pkg) :supported (:supported pkg)))))
         _ (checksum/known-kind! {:hash-kind hash-kind} (:name pkg) version context)
-        release (staged io :resolve context #(resolve-release pkg io version))
+        manifest? verify?
+        release (staged io :resolve context
+                  #(resolve-release pkg io version (assoc (activity config (:name pkg) (store/current-version config (:name pkg)))
+                                                          :manifest? manifest?)))
+        {:keys [kept? pending]} release
         passed-over (when (and (nil? version) at-least (version/older? (:version release) at-least))
                       (:version release))
         release (if passed-over (staged io :resolve context #(resolve-release pkg io at-least)) release)
@@ -430,7 +478,10 @@
                                           (concat (vals bin-paths) (share/shipped-files pkg))))
                    (and in-place? (nil? recorded))
                    unconfirmed?
-                   rebuilt?)
+                   rebuilt?
+                   (and manifest? (not kept?) (nil? (:manifest recorded))
+                        (some? (with-stage :verify context #(released/required io pkg release)))))
+        listed (when (and fresh? manifest?) (listed! io pkg release context))
         _ (when-not fresh?
             (let [meta (npm-meta! config pkg version (store/read-meta config (:name pkg) version))]
               (staged io :verify context
@@ -472,7 +523,7 @@
                                             fetched (staged io :download context
                                                       #(texlive/fetch! io pkg platform work verify? (now-seconds io) context))]
                                         (assoc fetched :signed? verify?))
-                             (fetch! config pkg io release artifact work verify? context))
+                             (fetch! config pkg io release artifact work {:verify? verify? :manifest? manifest? :listed listed} context))
                            sha256 (checksum/digest "SHA-256" file)
                            unpacked (fs/path work "unpacked")
                            staging (fs/path work "staged")]
@@ -532,13 +583,14 @@
                                         (throw e)))))
                                 (sealed/seal! dest)
                                 (store/write-meta! config (:name pkg) version
-                                                   (cond-> {:sha256 sha256 :asset (:asset artifact) :verified verify? :signed signed?
+                                                   (cond-> {:sha256 sha256 :asset (:asset artifact) :verified (boolean (or verify? listed)) :signed signed?
                                                              :installed (str (java.time.Instant/now))}
                                                      sum (assoc :sum sum)
                                                      modules (assoc :modules modules)
                                                      addons (assoc :addons addons)
                                                      (seq (pypi/extras pkg)) (assoc :extras (pypi/extras pkg))
                                                      exclude-newer (assoc :exclude-newer exclude-newer)
+                                                     listed (assoc :manifest (:sequence listed))
                                                      bootstrap? (assoc :signature-bootstrap true)))))
                          {:sha256 sha256 :signed? signed? :bootstrap? bootstrap? :narrowed narrowed}))
                      (finally
@@ -551,17 +603,19 @@
                                 #(-> (vec (store/activate! config pkg (installed-bin-paths config pkg artifact version) version))
                                      (into (share! config io pkg version)))))
                      (seq narrowed) (cons (archive/narrowed-warning narrowed))
+                     (and fresh? (not manifest?) (released/skipped? io pkg release)) (cons released/skipped-warning)
                      passed-over (cons (str "the latest release " passed-over " is older than the active " version
                                             ", which stays")))
           recorded (when-not (or fresh? (#{:go :pypi :npm :coursier :texlive} (package/source-kind pkg)))
                      (if verify?
                        (some-> (record-upstream-hash! config pkg io release artifact) (and :upstream))
-                       (some-> (record-download-hash! config pkg io release artifact context) (and :download))))]
-      (cond-> {:version version :installed? fresh? :verified? (and fresh? verify?)}
+                       (some-> (record-download-hash! config pkg io release artifact manifest? context) (and :download))))]
+      (cond-> {:version version :installed? fresh? :verified? (boolean (and fresh? (or verify? listed)))}
         sha256 (assoc :sha256 sha256)
         signed? (assoc :signed? true)
         bootstrap? (assoc :bootstrap? true)
         recorded (assoc :hash-recorded? recorded)
+        pending (assoc :pending pending)
         (seq warnings) (assoc :warnings (vec (distinct warnings)))))))
 
 (defn bin-targets
