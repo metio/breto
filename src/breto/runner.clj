@@ -123,6 +123,43 @@
       (set (map groups/package-of specs)))
     (catch Exception _ nil)))
 
+(def ^:private subset-commands
+  "The commands that know from their arguments, the configuration and the
+  store which packages they look up. Every other command reads all
+  definitions: gc and sync look up the packages of every project."
+  #{"install" "test" "update" "outdated" "check" "use" "uninstall" "list" "info" "lock"})
+
+(defn- whole-registry?
+  "Whether `command` reads every definition: install without arguments offers
+  them all, update without arguments also updates the projects, and check
+  --all checks them all."
+  [command args opts]
+  (or (not (subset-commands command))
+      (and (#{"install" "update"} command) (empty? args))
+      (and (= "check" command) (:all opts))))
+
+(defn- wanted
+  "The names of the packages whose definitions `command` with `args` reads, or
+  nil for every one, also when they cannot be told. Besides the packages the
+  arguments name, a command of `subset-commands` needs those of :packages,
+  whose links and lock entries it must keep; those installed, whose active
+  version may be revoked; the published registries; and
+  `commands/install-tools`. allow, deny and profile need groups only."
+  [{:keys [config opts] :as ctx} command args groups published]
+  (cond
+    (project-commands command) (reachable ctx groups published)
+    (#{"allow" "deny" "profile"} command) #{}
+    (whole-registry? command args opts) nil
+    :else (try
+            (let [named (case command
+                          "use" (take 1 args)
+                          "lock" (map key (commands/own-groups groups (first args)))
+                          args)]
+              (into (set (map groups/package-of (concat (groups/expand groups named)
+                                                        (groups/expand groups (:packages config)))))
+                    (concat (store/installed-packages config) published commands/install-tools)))
+            (catch Exception _ nil))))
+
 (def ^:private silent-about-groups
   "The commands that act on one project and do not warn about the groups that
   do not load: one the project uses is an error, and the shell hook would
@@ -160,12 +197,12 @@
   group out. The commands `without-packages` go on in the same way when
   :packages does not expand. A definition or group that does not load is left
   out with a warning, so the other packages, breto itself among them, can
-  still be installed.
-  A project command reads only the definitions `reachable` names. doctor
-  runs without a registry when it fails to load, since diagnosing that is
-  its job. report and validate need none, so a group :packages names that does
-  not load leaves the last run readable and its file checkable."
-  [ctx command]
+  still be installed. Only the definitions `wanted` names are read, and for
+  `subset-commands` those names are kept under :reads. doctor runs without a
+  registry when it fails to load, since diagnosing that is its job. report
+  and validate need none, so a group :packages names that does not load
+  leaves the last run readable and its file checkable."
+  [ctx command args]
   (let [entries (get-in ctx [:config :registries])
         remotes (published (:config-path ctx) entries)
         builtin (into (or (catalog/builtin) (sorted-map))
@@ -177,19 +214,20 @@
                      dirs (keep #(if (remote/remote? %) (remote/dir config %) %) entries)
                      groups (groups/load-groups builtin dirs (keep #(remote/dir config %) remotes))
                      names (map remote/package-name remotes)
+                     reads (wanted ctx command args groups names)
                      expand #(cond-> % (seq remotes) (update :packages (fn [packages] (into (vec names) packages))))]
                  (when-not (needs-registries? command)
                    (binding [*out* *err*]
                      (doseq [entry missing]
                        (println (str "[WARN] the registry " (remote/label entry) " is not installed, so its packages and groups are missing; breto update installs it")))))
                  (-> ctx
-                     (assoc :registry (doto (registry/load-registry builtin dirs (platform/current config)
-                                                                    (when (project-commands command) (reachable ctx groups names)))
+                     (assoc :registry (doto (registry/load-registry builtin dirs (platform/current config) reads)
                                         (warn-broken! (when-not (silent-about-groups command) groups) warned))
                             :groups groups
                             :locks (registry/load-locks dirs lockfile/read-lock)
                             :published (vec names)
                             :unloaded (vec (map remote/package-name missing))
+                            :reads (when (subset-commands command) reads)
                             :reload #(load ctx))
                      (update :config #(try (configured (expand %) groups)
                                            (catch clojure.lang.ExceptionInfo e
@@ -220,8 +258,9 @@
   stderr, since their stdout may be shell code, and skip it with
   --no-install. Their results are added to :registry-results. `ctx` is also
   loaded again when another run installed a registry that was missing when it
-  was loaded, as a run that waited for the store lock finds."
-  [{:keys [config published unloaded opts registry-results] :as ctx} command args]
+  was loaded, or a package whose definition was not read, as a run that
+  waited for the store lock finds."
+  [{:keys [config published unloaded reads opts registry-results] :as ctx} command args]
   (let [missing (remove #(store/current-version config %) published)
         names (cond (installs-registries command) (if (seq args) missing published)
                     (and (fetches-registries command) (not (false? (:install opts)))) missing)
@@ -230,7 +269,8 @@
       (let [results (binding [*out* (if (#{"env" "run" "exec"} command) *err* *out*)]
                       (commands/install-registries ctx command (vec names)))]
         (reloaded ctx results))
-      (if (some #(store/current-version config %) unloaded)
+      (if (or (some #(store/current-version config %) unloaded)
+              (and reads (not-every? reads (store/installed-packages config))))
         (reloaded ctx nil)
         ctx))))
 
@@ -415,7 +455,7 @@
       ;; over all of them, also when the command stops with an exception
       ;; after a batch, so a failure that batch reported still notifies
       (try
-        (let [ctx (with-registry (assoc ctx :hook-session session) command)
+        (let [ctx (with-registry (assoc ctx :hook-session session) command args)
               chosen? (and (= "install" command) (empty? args))
               args (if chosen? (commands/install-args ctx args) args)]
           (if (and chosen? (empty? args))

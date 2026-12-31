@@ -98,7 +98,8 @@
   metadata, where `broken` reads it and `lookup` throws it. A registry
   release can use a definition form that only a newer breto reads, and
   refusing the whole registry for it would also refuse the install of that
-  newer breto."
+  newer breto. The metadata also holds the names of all definitions, read or
+  not, which `lookup` offers for an unknown name; they are listed only then."
   ([builtin dirs platform] (load-registry builtin dirs platform nil))
   ([builtin dirs platform wanted]
    (let [keep? (if wanted
@@ -111,7 +112,10 @@
                                                [acc (assoc failed name e)])))
                                       [{} failed]
                                       merged)]
-     (with-meta resolved {::broken failed}))))
+     (with-meta resolved
+       {::broken failed
+        ::names (delay (sort (distinct (map (fn [[_ file-name]] (str (fs/strip-ext file-name)))
+                                            (catalog/entries builtin dirs (complement groups/group-name?))))))}))))
 
 (defn broken
   "The definitions `registry` left out because they do not load: package
@@ -203,7 +207,8 @@
       (when-let [e (get (broken registry) name)]
         (throw (ex-info (ex-message e) (ex-data e) e)))
       (throw (ex-info (str "unknown package " name)
-                      {:breto/problem :unknown-package :package name :known (sort (keys registry))}))))
+                      {:breto/problem :unknown-package :package name
+                       :known (or (some-> (::names (meta registry)) deref) (sort (keys registry)))}))))
 
 (def lock-file-name "breto.lock")
 

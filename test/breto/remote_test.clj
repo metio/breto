@@ -410,6 +410,11 @@
       (is (= 0 code) out)
       (is (= "1.2.3" (store/current-version config "tool"))))))
 
+(deftest a-named-update-sees-the-packages-of-the-registry-it-installs-first
+  (let [{:keys [code out]} (breto! {} ["update" "tool"] (atom []))]
+    (is (= 0 code) out)
+    (is (= "1.2.3" (store/current-version {:store (s/path "store")} "tool")))))
+
 (defn- refusing-breto!
   "Runs breto with `config` while cosign refuses every signature."
   [config args]

@@ -125,18 +125,18 @@
     (is (str/includes? (first (warnings err)) (path "packages" "future.edn")))
     (is (str/includes? (first (warnings err)) "breto update breto"))))
 
-(deftest install-of-another-package-and-of-breto-succeeds
+(deftest install-of-another-package-and-of-breto-does-not-read-the-broken-definition
   (let [io (world)]
     (testing "another package"
       (let [{:keys [code out err]} (run io {} ["install" "alpha"])]
         (is (= 0 code) (str out err))
         (is (fs/exists? (path "bin" "alpha")))
-        (is (= 1 (count (warnings err))) err)))
+        (is (empty? (warnings err)) err)))
     (testing "breto itself, which repairs the registry's reader"
       (let [{:keys [code out err]} (run io {} ["install" "breto"])]
         (is (= 0 code) (str out err))
         (is (fs/exists? (path "bin" "breto")))
-        (is (= 1 (count (warnings err))) err)))))
+        (is (empty? (warnings err)) err)))))
 
 (deftest a-configured-broken-package-leaves-the-update-of-the-rest
   (let [io (world)
