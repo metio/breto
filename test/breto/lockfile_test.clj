@@ -206,7 +206,8 @@
         text (str "{\"shared\" {:version \"1.0\" :sha256 \"ab\" :hash-kind \"invented\"}\n"
                   " \"split\" {:version \"1.0\" :platforms {\"darwin-aarch64\" {:sha256 \"cd\" :hash-kind \"invented\" :asset \"split\"}}}}\n")
         entries (:entries (lockfile/parse text))
-        registry {"split" {:name "split" :source {:github "acme/split"} :platform "darwin-aarch64"}}]
+        registry {"split" {:name "split" :source {:github "acme/split"} :platform "darwin-aarch64"}
+                  "shared" {:name "shared" :source {:go "example.org/shared"} :platform "darwin-aarch64"}}]
     (is (= text (lockfile/render {:header "" :entries entries})))
     (is (= {:expect-sha256 "cd" :hash-kind "invented"}
            (lockfile/expectations (lockfile/hashes (get entries "split") (get registry "split")))))

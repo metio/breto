@@ -16,6 +16,7 @@
   registry update. Decisions live under
   the XDG state directory, in breto/trust, through briko.trust."
   (:require [babashka.fs :as fs]
+            [breto.groups :as groups]
             [breto.project :as project]
             [breto.report :as report]
             [briko.shell :as shell]
@@ -36,13 +37,15 @@
 (defn- group-files
   "The group files the project of `dir` draws its packages from, read
   without running anything, or none when its files do not parse; then the
-  project files alone decide."
+  project files alone decide. An invalid group is an error, since a decision
+  must not cover fewer files than the project uses once the group loads."
   [groups dir]
   (try
     (let [sealed (set (mapcat :sealed-files (vals groups)))]
       (remove sealed (drop (count (project/files dir))
                            (:files (project/load-project groups dir (constantly true))))))
-    (catch Exception _ [])))
+    (catch Exception e
+      (if (groups/group-problem? e) (throw e) []))))
 
 (defn files
   "The files a decision about the project of `dir` covers: the project

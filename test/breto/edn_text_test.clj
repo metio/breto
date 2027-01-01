@@ -47,7 +47,7 @@
 (deftest a-deep-group-is-an-invalid-package
   (s/define! "alpha" {:source {:github "acme/alpha"} :asset "alpha"})
   (spit (path "packages" "@deep.edn") deep)
-  (is (= :invalid-package (:breto/problem (problem #(groups/load-groups [(path "packages")]))))))
+  (is (= :invalid-package (:breto/problem (problem #(groups/lookup (groups/load-groups [(path "packages")]) "@deep"))))))
 
 (deftest a-deep-or-oversized-lock-file-is-not-valid-edn
   (testing "nesting"

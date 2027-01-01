@@ -14,9 +14,11 @@
             [breto.platform :as platform]
             [clojure.string :as str]))
 
-(defn- read-file [[label file-name text]]
+(defn- read-file [[label file-name read]]
   (let [name (str (fs/strip-ext file-name))
-        form (try (edn-text/read-text text)
+        form (try (edn-text/read-text (read))
+                  (catch java.io.IOException e
+                    (throw (catalog/invalid "package" name [label] e)))
                   (catch RuntimeException e
                     (throw (ex-info (str "invalid package " (pr-str name) ": " label " is not valid EDN: " (ex-message e))
                                     {:breto/problem :invalid-package :package name :files [label]
@@ -32,8 +34,8 @@
   came from."
   [platform {files ::files :as pkg}]
   (try (package/normalize (dissoc pkg ::files) platform)
-       (catch clojure.lang.ExceptionInfo e
-         (throw (ex-info (ex-message e) (assoc (ex-data e) :files files) e)))))
+       (catch Exception e
+         (throw (catalog/invalid "package" (:name pkg) files e)))))
 
 (defn- origin
   "Where a definition's releases come from: its :source without the keys that
@@ -68,18 +70,19 @@
 
 (defn- layered
   "[definitions failed] after the catalog entry `entry` is read and merged
-  over the definition of its name. A definition that does not read or merge
-  is broken: the error goes under its name in `failed`, and a later file of
+  over the definition of its name. A definition that does not read or merge,
+  whatever that throws, is broken: the error goes under its name in `failed`, and a later file of
   that name merges over nothing it could trust, unless it stands alone with
   :replace true."
-  [[acc failed] [_ file-name :as entry]]
+  [[acc failed] [label file-name :as entry]]
   (let [name (str (fs/strip-ext file-name))]
     (try (let [pkg (read-file entry)]
            (if (and (contains? failed name) (not (:replace pkg)))
              [acc failed]
              [(update acc name layer pkg) (dissoc failed name)]))
-         (catch clojure.lang.ExceptionInfo e
-           [(dissoc acc name) (assoc failed name e)]))))
+         (catch Exception e
+           [(dissoc acc name)
+            (assoc failed name (catalog/invalid "package" name (conj (vec (get-in acc [name ::files])) label) e))]))))
 
 (defn load-registry
   "Package definitions from `builtin`, the files built into breto, and `dirs`,
@@ -95,7 +98,8 @@
   metadata, where `broken` reads it and `lookup` throws it. A registry
   release can use a definition form that only a newer breto reads, and
   refusing the whole registry for it would also refuse the install of that
-  newer breto."
+  newer breto. The metadata also holds the names of all definitions, read or
+  not, which `lookup` offers for an unknown name; they are listed only then."
   ([builtin dirs platform] (load-registry builtin dirs platform nil))
   ([builtin dirs platform wanted]
    (let [keep? (if wanted
@@ -104,11 +108,14 @@
          [merged failed] (reduce layered [{} (sorted-map)] (catalog/entries builtin dirs keep?))
          [resolved failed] (reduce-kv (fn [[acc failed] name pkg]
                                         (try [(assoc acc name (normalize platform pkg)) failed]
-                                             (catch clojure.lang.ExceptionInfo e
+                                             (catch Exception e
                                                [acc (assoc failed name e)])))
                                       [{} failed]
                                       merged)]
-     (with-meta resolved {::broken failed}))))
+     (with-meta resolved
+       {::broken failed
+        ::names (delay (sort (distinct (map (fn [[_ file-name]] (str (fs/strip-ext file-name)))
+                                            (catalog/entries builtin dirs (complement groups/group-name?))))))}))))
 
 (defn broken
   "The definitions `registry` left out because they do not load: package
@@ -146,22 +153,23 @@
 
 (defn validate
   "The problems of the registry directory `dir` on its own, one line each,
-  without downloading anything: a file that is not valid EDN, a definition
+  without downloading anything: a file that cannot be read or is not valid EDN, a definition
   that is invalid on one of the platforms, renders an unusable release or
   links nothing on every platform, a group that is invalid or contains
   itself, and a group that pins a version a definition in `dir` revokes."
   [dir]
   (let [read (for [entry (catalog/entries nil [dir] (complement groups/group-name?))]
                (try {:pkg (read-file entry)}
-                    (catch clojure.lang.ExceptionInfo e {:problem (ex-message e)})))
+                    (catch Exception e {:problem (ex-message e)})))
         packages (keep :pkg read)
         per-platform (for [pkg packages
                            p platform/known]
                        (try (let [resolved (normalize p pkg)]
                               {:name (:name pkg) :platform p :supported? (not (:unsupported resolved))
                                :problems (when-not (:unsupported resolved) (release-problems resolved))})
-                            (catch clojure.lang.ExceptionInfo e
-                              {:name (:name pkg) :platform p :problems [(ex-message e)]})))
+                            (catch Exception e
+                              {:name (:name pkg) :platform p
+                               :problems [(ex-message (catalog/invalid "package" (:name pkg) (::files pkg) e))]})))
         located (for [[problem results] (group-by first (for [r per-platform, problem (:problems r)]
                                                           [problem (:platform r)]))
                       :let [platforms (map second results)]]
@@ -172,23 +180,24 @@
                           :when (not-any? :supported? results)
                           :when (every? (comp empty? :problems) results)]
                       (str name " has a release on no platform"))
-        groups (try (let [groups (groups/load-groups [dir])]
-                      (doseq [name (keys groups)] (groups/expand groups [name]))
-                      [])
-                    (catch clojure.lang.ExceptionInfo e [(ex-message e)]))
+        groups (groups/load-groups [dir])
+        group-problems (distinct (concat (map ex-message (vals (groups/broken groups)))
+                                         (keep #(try (groups/expand groups [%]) nil
+                                                     (catch Exception e (ex-message e)))
+                                               (sort (keys groups)))))
         defined (into {} (map (juxt :name identity)) packages)
-        revoked (for [[group-name {:keys [members]}] (sort (try (groups/load-groups [dir]) (catch clojure.lang.ExceptionInfo _ {})))
+        revoked (for [[group-name {:keys [members]}] (sort-by key groups)
                       spec members
                       :let [name (groups/package-of spec)
                             version (when (not= name spec) (subs spec (inc (count name))))
                             pkg (get defined name)]
                       :when (and version pkg)
                       :let [reason (some #(try (package/revocation (normalize % pkg) version)
-                                               (catch clojure.lang.ExceptionInfo _ nil))
+                                               (catch Exception _ nil))
                                          (sort platform/known))]
                       :when reason]
                   (str "the group " group-name " pins " spec ", which is revoked: " reason))]
-    (vec (concat (keep :problem read) located unsupported groups revoked))))
+    (vec (concat (keep :problem read) located unsupported group-problems revoked))))
 
 (defn lookup
   "The definition of `name`. A definition that did not load throws its own
@@ -198,7 +207,8 @@
       (when-let [e (get (broken registry) name)]
         (throw (ex-info (ex-message e) (ex-data e) e)))
       (throw (ex-info (str "unknown package " name)
-                      {:breto/problem :unknown-package :package name :known (sort (keys registry))}))))
+                      {:breto/problem :unknown-package :package name
+                       :known (or (some-> (::names (meta registry)) deref) (sort (keys registry)))}))))
 
 (def lock-file-name "breto.lock")
 

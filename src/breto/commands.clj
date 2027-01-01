@@ -1205,13 +1205,17 @@
   project files name with no version, which keeps them installed and leaves
   their versions to :keep. The projects are those with an environment and
   those in the directories :projects names. A project file that does not
-  load, or a :projects command that fails, is a problem."
+  load, or a :projects command that fails, is a problem. A project using an
+  invalid group throws the error of that group, since what it pins would go
+  unprotected."
   [{:keys [config registry groups]}]
   (let [{:keys [dirs problems]} (projects/discover (:projects config))
         known (map :project (env/projects config))
         loaded (for [dir (distinct (map env/project-path (concat known dirs)))]
                  (try {:dir dir :specs (:specs (project groups registry dir))}
-                      (catch Exception e {:dir dir :problem (str "the project " dir " does not load: " (ex-message e))})))
+                      (catch Exception e
+                        (when (groups/group-problem? e) (throw e))
+                        {:dir dir :problem (str "the project " dir " does not load: " (ex-message e))})))
         declared (reduce (fn [acc spec]
                            (let [[name version] (batch/split-spec spec)]
                              (clojure.core/update acc name (fnil into #{}) (when version [version]))))
@@ -1535,9 +1539,9 @@
                   (println))
                 0))))
 
-(defn doctor [{:keys [config-path config registry io load-error]} _]
+(defn doctor [{:keys [config-path config registry groups io load-error]} _]
   (let [checks (concat (when load-error [(doctor/load-check load-error)])
-                       (doctor/run-checks config-path config (or registry {}) io))]
+                       (doctor/run-checks config-path config (or registry {}) groups io))]
     (println (doctor/render checks))
     (if (some #(= :fail (:level %)) checks) 1 0)))
 
@@ -1572,6 +1576,21 @@
     (cond-> {:package (:name pkg) :version version :status :current :platform (:platform pkg) :hashes hashes}
       warnings (assoc :warnings warnings))))
 
+(defn- in-directory
+  "A predicate telling whether one of the files given lies in the directory
+  `dir`, both by their real paths."
+  [dir]
+  (let [dir (str (fs/canonicalize dir))]
+    (fn [files]
+      (some #(when-let [parent (fs/parent %)] (= dir (str (fs/canonicalize parent)))) files))))
+
+(defn own-groups
+  "The entries of `groups` with a file in the directory `dir`, whose pinned
+  versions `lock` records there."
+  [groups dir]
+  (let [here? (in-directory dir)]
+    (filter (fn [[_ {:keys [files]}]] (here? files)) groups)))
+
 (defn lock
   "Writes breto.lock in the registry directory `dir`: the hash of every
   version a group defined there pins, for each platform --platforms names,
@@ -1580,7 +1599,8 @@
   and hashed without being installed. Each one an existing entry lists must
   match it, so a release that changed upstream fails instead of being locked
   anew; an entry of a kind this breto cannot verify, for any named platform,
-  fails the command before any request. The hashes of platforms not named stay. Entries of versions no group
+  fails the command before any request, and so does a group with a file in
+  `dir` that does not load, whose entries would be dropped. The hashes of platforms not named stay. Entries of versions no group
   pins any more are dropped. --check only reports whether the file is up to
   date."
   [{:keys [config groups registry opts io] :as ctx} [dir & more]]
@@ -1588,7 +1608,9 @@
     (throw (ex-info "lock needs one registry directory" {:breto/problem :usage})))
   (let [dir (str (fs/canonicalize dir))
         path (str (fs/path dir registry/lock-file-name))
-        own (filter (fn [[_ {:keys [files]}]] (some #(when-let [parent (fs/parent %)] (= dir (str (fs/canonicalize parent)))) files)) groups)
+        _ (when-let [e (some (fn [[_ e]] (when ((in-directory dir) (:files (ex-data e))) e)) (groups/broken groups))]
+            (throw e))
+        own (own-groups groups dir)
         _ (when (and (empty? own) (seq (fs/glob dir "@*.edn")))
             (throw (ex-info (str dir " holds groups, and none of them is loaded from a registry of the configuration")
                             {:breto/problem :not-a-registry :dir dir})))

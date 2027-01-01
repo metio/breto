@@ -352,7 +352,7 @@ breto knows a project once it has an environment, which `breto env`, `breto run`
 
 A directory counts once whatever path names it: an environment belongs to the path with every symlink resolved, so `/home/me/app` and `/var/home/me/app` share one where `/home` links to `/var/home`. `gc` removes an environment a different spelling of the path created once the canonical one exists, and `update` creates that one for every known project.
 
-While a `:projects` command fails or a project file does not load, `gc` and `sync` uninstall no package and say why, since a project they cannot read may use any of them. `gc` still deletes versions beyond `:keep`.
+While a `:projects` command fails or a project file does not load, `gc` and `sync` uninstall no package and say why, since a project they cannot read may use any of them. `gc` still deletes versions beyond `:keep`. A project that uses a group that does not load stops both with the error of that group before they remove anything.
 
 ### Published registries
 
@@ -441,7 +441,9 @@ Type=oneshot
 ExecStart=/usr/bin/sh -c 'notify-send --urgency=critical "Software installations failed" "$$(breto report update gc --brief)"'
 ```
 
-A definition that does not load, such as one a registry release writes in a form only a newer breto reads, leaves out that package alone. Every command names it once on stderr and works with the others, so `breto update breto` can install the breto that reads it. A command that names the package, such as `breto info` or `breto install`, fails with the problems of its definition, and `breto doctor` lists every definition that does not load. A group or a project file that does not load still stops the command.
+A definition that does not load, such as one a registry release writes in a form only a newer breto reads, leaves out that package alone, and a group that does not load leaves out that group alone. The same holds for a file breto cannot read. A command names each one among the definitions it reads once on stderr and works with the others, so `breto update breto` can install the breto that reads it. A command that names the package or group, such as `breto info` or `breto install`, fails with its problems, and `breto doctor` lists every definition and group that does not load. `breto install`, `update`, `test`, `outdated`, `check`, `use`, `uninstall`, `list`, `info` and `lock` read only the definitions of the packages they are given, of those in `:packages` and of those installed. `breto search`, `doctor`, `draft`, `gc`, `sync`, `check --all`, and `install` and `update` without arguments read all of them.
+
+A project that uses a group that does not load is refused by `breto env`, `run`, `exec`, `allow` and `deny`, and `breto lock DIR` is refused while a group of that directory does not load. The commands that act on one project say nothing about the groups the project does not use. When `:packages` names such a group, `breto info`, `list`, `search`, `draft`, `validate`, `allow`, `deny`, `profile`, `report` and `doctor` still run, and the other commands stop with its error. A project file that does not load stops the commands that act on that project.
 
 `breto doctor` checks the environment breto depends on. `--debug` adds every HTTP request and the stack trace of each failure.
 

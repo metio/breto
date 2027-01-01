@@ -46,7 +46,9 @@
 
 (defn env
   "What breto env answers for `opts` without the registry, printing it as
-  the full command would, or nil when the full command has to run.
+  the full command would, or nil when the full command has to run. A project
+  using an invalid group throws the error of that group, as the full command
+  does.
   `overrides` may hold :trust, the store of the user's decisions."
   [opts overrides]
   (when (and (nil? (:only opts)) (not= "github" (:shell opts)))

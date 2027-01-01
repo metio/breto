@@ -522,7 +522,9 @@
               (str "Or add " group ".edn with {:members [...]} to one of the :registries directories.")]}))
 
 (defmethod explain :invalid-package [{:keys [package problems files]} _]
-  {:summary (str "The definition of " package " is invalid.")
+  {:summary (if (str/starts-with? (str package) "@")
+              (str "The group " package " is invalid.")
+              (str "The definition of " package " is invalid."))
    :facts (cond-> (vec problems)
             (seq files) (conj (str "Defined in: " (str/join ", " files))))
    :advice ["Fix the definition; breto info PKG shows it once it loads."
