@@ -176,6 +176,10 @@
              (throw (ex-info (str "no " file-name " or " local-file-name " in " dir)
                              {:breto/problem :no-project :dir dir})))
          names (merge-packages (:packages shared []) (:packages local []))
+         ;; before any other error of the groups, so that a caller that
+         ;; passes over those cannot miss a group that does not load
+         _ (run! #(when (contains? (groups/broken groups) %) (groups/lookup groups %))
+                 (groups/reached-groups groups names))
          from-groups (merge-groups groups names)
          commands (merge (:commands from-groups) (:commands shared) (:commands local))
          limits (merge-limits (:limits shared) (:limits local))]

@@ -143,6 +143,30 @@
     (break!)
     (is (blames-bad? (run io {} "env" "--dir" (path "app"))))))
 
+(deftest another-group-error-does-not-hide-the-broken-group
+  (doseq [[what packages] {"two groups that conflict" ["@a" "@b" "@bad"]
+                           "an unknown group named first" ["@typo" "@bad"]
+                           "an unknown group named last" ["@bad" "@typo"]
+                           "reached through a group beside an unknown one" ["@typo" "@user"]}]
+    (testing what
+      (doseq [dir ["packages" "store" "state" "app"]]
+        (fs/delete-tree (path dir) {:force true}))
+      (let [io (world)
+            config {:packages ["alpha"] :lockfile (path "machine.lock") :keep 1 :projects {:dirs [(path "app")]}}
+            versions #(set (map :version (store/versions {:store (path "store")} "alpha")))]
+        (is (= 0 (:code (run io config "install" "alpha@0.9.0"))))
+        (is (= 0 (:code (run io config "install" "alpha@1.0.0"))))
+        (group! "packages" "a" "{:members [\"alpha@0.9.0\"] :env {\"X\" \"1\"}}")
+        (group! "packages" "b" "{:members [\"alpha\"] :env {\"X\" \"2\"}}")
+        (group! "packages" "user" "{:members [\"@bad\"]}")
+        (break!)
+        (project! "app" packages)
+        (doseq [args [["allow" "--dir" (path "app")] ["deny" "--dir" (path "app")] ["env" "--dir" (path "app")]
+                      ["gc"] ["gc" "alpha"] ["sync"]]]
+          (is (blames-bad? (apply run io config args)) (pr-str args))
+          (is (= #{"0.9.0" "1.0.0"} (versions)) (pr-str args)))
+        (is (not (fs/exists? (path "state" "breto" "trust"))) "no decision is recorded")))))
+
 (deftest lock-refuses-a-directory-with-a-broken-group
   (doseq [[what registries break!] [["its own file" ["packages" "shared"] #(group! "shared" "b" "{:members [")]
                                     ["an overlay elsewhere" ["packages" "shared" "overlay"] #(group! "overlay" "b" "{:members [")]]]

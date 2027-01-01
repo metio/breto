@@ -58,12 +58,11 @@
         config {:registries [(path "packages") (path "shared")]}]
     (fs/create-dirs (path "shared"))
     (spit (path "shared" "@pins.edn") "{:members [\"beta@0.9.0\"]}")
-    (doseq [args [["install" "alpha@0.9.0"] ["install" "@ok"] ["test" "alpha"] ["update" "alpha"] ["outdated" "alpha"]
-                  ["outdated"] ["check"] ["use" "alpha" "0.9.0"] ["use" "alpha" "--previous"] ["list"] ["info" "alpha"]
+    (doseq [args [["install" "@ok"] ["install" "alpha@0.9.0"] ["install" "alpha"] ["test" "alpha"] ["update" "alpha"] ["outdated" "alpha"]
+                  ["outdated"] ["check"] ["use" "alpha" "1.0.0"] ["use" "alpha" "--previous"] ["list"] ["info" "alpha"]
                   ["info" "@ok"] ["lock" (path "shared")] ["uninstall" "alpha"]]
             :let [result (try (run io config args) (catch clojure.lang.ExceptionInfo e {:problem (ex-data e) :err ""}))]]
-      (when-not (= ["use" "alpha" "--previous"] args)
-        (is (= 0 (:code result)) (pr-str args result)))
+      (is (= 0 (:code result)) (pr-str args result))
       (is (not (reads-odd? result)) (pr-str args result)))
     (is (= #{"beta@0.9.0"} (set (keys (:entries (lockfile/read-lock (path "shared" "breto.lock")))))))))
 
