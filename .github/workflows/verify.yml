@@ -10,6 +10,9 @@ permissions:
   contents: read
 jobs:
   test:
+    # The full test suite runs once per change, in the merge queue. On a pull
+    # request the job is skipped, which Verify accepts.
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
